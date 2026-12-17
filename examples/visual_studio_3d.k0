@@ -1,0 +1,195 @@
+// Kern0 Flagship v2.8 Demo: VISUAL STUDIO 3D
+// Showcases: K0-UI v2.8 TrueColor + TRI + GRAD_H + k0_color + k0_shapes2d + k0_shapes3d + k0_hud
+use libs/ui_draw.k0lib
+use libs/k0_gfx2d.k0lib
+use libs/k0_ui_pro.k0lib
+use libs/k0_color.k0lib
+use libs/k0_shapes2d.k0lib
+use libs/k0_shapes3d.k0lib
+use libs/k0_hud.k0lib
+
+str_def TITLE      @ 1000 = "K0 VISUAL STUDIO 3D // TRUECOLOR + HUD";
+str_def HDR_VIEW   @ 1020 = "3D MESH VIEWPORT (FLAT SHADED + 2D HIT TEST)";
+str_def HDR_HUD    @ 1040 = "TRUECOLOR HUD & CONTROLS";
+str_def BTN_CUBE   @ 1060 = "CUBE";
+str_def BTN_PYR    @ 1070 = "PYRAMID";
+str_def BTN_DIA    @ 1080 = "DIAMOND";
+str_def LBL_HUE    @ 1090 = "HUE SPECTRUM";
+str_def LBL_SPD    @ 1100 = "ROTATION SPEED";
+str_def LBL_SCL    @ 1110 = "CAMERA ZOOM";
+str_def LBL_SPEC   @ 1120 = "HARMONIC SPECTRUM";
+str_def LBL_STAR   @ 1130 = "2D STAR HITBOX";
+
+let init_once = ? [ #100
+  $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1
+    ] #100 #1
+    ] #101 #0
+    ] #102 #140
+    ] #103 #90
+    ] #104 #150
+    ] #105 #15
+    // Custom 3D Diamond (Octahedron: 6 verts at arena[3000..3017], 8 outward faces at arena[3200..3223])
+    } #3000 #0    } #3001 #280  } #3002 #0
+    } #3003 #18446744073709551396 } #3004 #0 } #3005 #18446744073709551396
+    } #3006 #220  } #3007 #0    } #3008 #18446744073709551396
+    } #3009 #220  } #3010 #0    } #3011 #220
+    } #3012 #18446744073709551396 } #3013 #0 } #3014 #220
+    } #3015 #0    } #3016 #18446744073709551336 } #3017 #0
+    } #3200 #0 } #3201 #1 } #3202 #2
+    } #3203 #0 } #3204 #2 } #3205 #3
+    } #3206 #0 } #3207 #3 } #3208 #4
+    } #3209 #0 } #3210 #4 } #3211 #1
+    } #3212 #5 } #3213 #2 } #3214 #1
+    } #3215 #5 } #3216 #3 } #3217 #2
+    } #3218 #5 } #3219 #4 } #3220 #3
+    } #3221 #5 } #3222 #1 } #3223 #4
+    @init_strings
+  #1;
+
+let in_w = ~21;
+let tick = $@ui_tick in_w;
+let mx = $@ui_mx in_w;
+let my = $@ui_my in_w;
+
+// Clear background with deep midnight slate (0x01011120 -> 16846362)
+let _c0 = } #1048500 #0;
+let _c1 = } #1048501 #16846362;
+let _cls = !20 #14987979559890059188;
+
+// Top header gradient bar (GRAD_H: 0, 0, 1280, 40, #1E1B4B -> #0F172A)
+let _hg0 = } #1048500 #0;
+let _hg1 = } #1048501 #0;
+let _hg2 = } #1048502 #1280;
+let _hg3 = } #1048503 #40;
+let _hg4 = } #1048504 #18750283;
+let _hg5 = } #1048505 #17766186;
+let _hgrad = !20 #13835058055283212212;
+let _t0 = } #1048500 #10;
+let _t1 = } #1048501 #20;
+let _t2 = } #1048502 #12;
+let _t3 = } #1048503 #1000;
+let _t4 = } #1048504 #38;
+let _t5 = } #1048505 #2;
+let _t6 = } #1048506 #33094396;
+let _tt = !20 #14987979559890059188;
+
+// Left Viewport Card (x=20, y=52, w=780, h=620)
+let _vp_box = | #20 | * #52 #65536 | * #780 #4294967296 * #620 #281474976710656;
+let _vp_hdr = | #1020 * #44 #1048576;
+let _vp_col = | #18020063 * #17217236 #33554432;
+let _vp = $$$@hud_panel_grad _vp_box _vp_hdr _vp_col;
+
+// Right HUD Card (x=820, y=52, w=440, h=620)
+let _hd_box = | #820 | * #52 #65536 | * #440 #4294967296 * #620 #281474976710656;
+let _hd_hdr = | #1040 * #24 #1048576;
+let _hd_col = | #21970742 * #17766186 #33554432;
+let _hd = $$$@hud_panel_grad _hd_box _hd_hdr _hd_col;
+
+// HUD Mesh Mode Buttons via hud_layout_grid (ox=840, oy=96, cw=126, ch=34, gap=10, cols=3)
+let _oxy = | #840 * #96 #4294967296;
+let _cwg = | #126 | * #34 #65536 * #10 #4294967296;
+let _p0 = $$$@hud_layout_grid _oxy _cwg | #3 * #0 #65536;
+let _p1 = $$$@hud_layout_grid _oxy _cwg | #3 * #1 #65536;
+let _p2 = $$$@hud_layout_grid _oxy _cwg | #3 * #2 #65536;
+let _bx0 = > _p0 #32;
+let _by0 = & _p0 #4294967295;
+let _bx1 = > _p1 #32;
+let _by1 = & _p1 #4294967295;
+let _bx2 = > _p2 #32;
+let _by2 = & _p2 #4294967295;
+
+let _b0 = | _bx0 | * _by0 #4096 | * #126 #16777216 * #34 #68719476736;
+let _b1 = | _bx1 | * _by1 #4096 | * #126 #16777216 * #34 #68719476736;
+let _b2 = | _bx2 | * _by2 #4096 | * #126 #16777216 * #34 #68719476736;
+let _k0 = $$@ui_click_edge in_w _b0;
+let _k1 = $$@ui_click_edge in_w _b1;
+let _k2 = $$@ui_click_edge in_w _b2;
+let _m0 = ? _k0 [ #101 ] #101 #0;
+let _m1 = ? _k1 _m0 ] #101 #1;
+let _m2 = ? _k2 _m1 ] #101 #2;
+let _mode = [ #101;
+
+// Draw 3 mode buttons
+let _c_b0 = ? _mode #21 #18;
+let _c_b1 = ? = _mode #1 #18 #21;
+let _c_b2 = ? = _mode #2 #18 #21;
+let _bt0 = ] #240 | #1060 | * #4 #1048576 | * _c_b0 #67108864 * #22 #4294967296;
+let _db0 = $$@ui_pro_button in_w _b0;
+let _bt1 = ] #240 | #1070 | * #7 #1048576 | * _c_b1 #67108864 * #22 #4294967296;
+let _db1 = $$@ui_pro_button in_w _b1;
+let _bt2 = ] #240 | #1080 | * #7 #1048576 | * _c_b2 #67108864 * #22 #4294967296;
+let _db2 = $$@ui_pro_button in_w _b2;
+
+// 3 Interactive Sliders (Hue=mem[102], Speed=mem[103], Zoom=mem[104])
+let _sl_hue_lbl = !20 $$@gfx_text pack_xy_arena(840, 148, LBL_HUE_IDX) pack_text_cfg(LBL_HUE_LEN, 1, 29);
+let _s0 = $$$@hud_slider | #840 | * #168 #65536 | * #400 #4294967296 * #20 #281474976710656 in_w | #18750283 | * #17217236 #33554432 * #102 #1125899906842624;
+
+let _sl_spd_lbl = !20 $$@gfx_text pack_xy_arena(840, 200, LBL_SPD_IDX) pack_text_cfg(LBL_SPD_LEN, 1, 29);
+let _s1 = $$$@hud_slider | #840 | * #220 #65536 | * #400 #4294967296 * #20 #281474976710656 in_w | #18750283 | * #25910518 #33554432 * #103 #1125899906842624;
+
+let _sl_scl_lbl = !20 $$@gfx_text pack_xy_arena(840, 252, LBL_SCL_IDX) pack_text_cfg(LBL_SCL_LEN, 1, 29);
+let _s2 = $$$@hud_slider | #840 | * #272 #65536 | * #400 #4294967296 * #20 #281474976710656 in_w | #18750283 | * #17873281 #33554432 * #104 #1125899906842624;
+
+// Live Hue Progress Bar
+let _hue_deg = > * _s0 #360 #8;
+let _base_col = $$$@color_hsv_to_rgb _hue_deg #220 #255;
+let _pb_col = | #17217236 * _base_col #4294967296;
+let _pb_xywh = | #840 | * #308 #65536 | * #400 #4294967296 * #18 #281474976710656;
+let _pb_vm = | _s0 * #255 #4294967296;
+let _pb = $$$@hud_progress_bar _pb_xywh _pb_vm _pb_col;
+
+// Live Radial Gauge (Rotation Speed)
+let _rg_ccr = | #920 | * #440 #65536 | * #62 #4294967296 * #40 #281474976710656;
+let _rg = $$$@hud_radial_gauge _rg_ccr _s1 | #18750283 * #17217236 #33554432;
+
+// Update harmonic spectrum data at arena[2600..2615] and draw hud_spectrum_bars
+let _spec_lbl = !20 $$@gfx_text pack_xy_arena(1010, 350, LBL_SPEC_IDX) pack_text_cfg(LBL_SPEC_LEN, 1, 29);
+let _sp_gen = ^ #16 #0 $\N1 + b #1 } + #2600 a ? - #127 & + * a #23 * tick #7 #255 * - #255 & + * a #23 * tick #7 #255 #2 * & + * a #23 * tick #7 #255 #2;
+let _sp = $$$@hud_spectrum_bars | #1010 | * #372 #65536 | * #230 #4294967296 * #140 #281474976710656 | #2600 | * #2650 #1048576 * #16 #1099511627776 | #3 * #2 #256;
+
+// Advance 3D rotation angle
+let _ang = + [ #105 + #1 > _s1 #5;
+let _save_ang = ] #105 _ang;
+
+// Build / select 3D mesh (0=Cube, 1=Pyramid, 2=Diamond)
+let _mk = ? _mode
+  $$$@shape3d_make_cube | #2000 * #220 #1048576 #2100 #2200
+  ? - _mode #1
+    $$$@shape3d_make_pyramid | #2000 * #240 #1048576 #2100 #2200
+    #1;
+let _v_src = ? - _mode #2 #3000 #2000;
+let _f_src = ? - _mode #2 #3200 #2200;
+let _n_v = ? _mode #8 ? - _mode #1 #5 #6;
+let _n_f = ? _mode #12 ? - _mode #1 #6 #8;
+
+// Transform & Project 3D Mesh
+let _rxyz = | & _ang #65535 | * & * _ang #2 #65535 #65536 * & > _ang #1 #65535 #4294967296;
+let _txyz = * #740 #4294967296;
+let _tr3_sdn = | _v_src | * #2300 #1048576 * _n_v #1099511627776;
+let _tr3 = $$$@shape3d_transform _tr3_sdn _rxyz _txyz;
+let _focal = + #380 * _s2 #2;
+let _pr3_vvn = | #2300 | * #2400 #1048576 * _n_v #1099511627776;
+let _pr3_cxy = | #410 * #360 #4294967296;
+let _pr3 = $$$@shape3d_project_mesh _pr3_vvn _focal _pr3_cxy;
+let _dr3_vic = | #2400 | * _f_src #1048576 * _n_f #1099511627776;
+let _dr3 = $$$@shape3d_draw_mesh _dr3_vic _base_col #1;
+
+// Custom 2D Star Overlay at (130, 560) with live mouse hover hit-testing
+let _st_bp = | #2500 * #5 #1048576;
+let _st_cxy = | #130 * #560 #4294967296;
+let _st_rrr = | #56 | * #26 #65536 * & _ang #65535 #4294967296;
+let _star = $$$@shape2d_make_star _st_bp _st_cxy _st_rrr;
+let _st_bn = | #2500 * #10 #1048576;
+let _hit = $$$@shape2d_point_in_poly _st_bn mx my;
+let _st_fill_hov = $$@color_shade _base_col #170;
+let _st_fill = ? _hit _st_fill_hov #32873995;
+let _st_edge = ? _hit _base_col #33554431;
+let _ds_f = $$$@shape2d_draw_filled _st_bn _st_cxy _st_fill;
+let _ds_o = $$@shape2d_draw_outline _st_bn _st_edge;
+let _st_lbl = !20 $$@gfx_text pack_xy_arena(86, 626, LBL_STAR_IDX) pack_text_cfg(LBL_STAR_LEN, 1, 29);
+
+// Bottom GRAD_H Rainbow Spectrum Strip (6 segments across x=20..1260, y=684, h=20)
+// Bottom GRAD_H Rainbow Spectrum Strip (6 segments across x=20..1256, y=684, h=20)
+let _rb_cols = ^ #6 #0 $\N2 + b #1 $\N2 !20 #13835058055283212212 $\N2 } #1048505 $\N2 $$$@color_hsv_to_rgb a #255 #255 * + @5 #1 #60 $\N2 } #1048504 $\N2 $$$@color_hsv_to_rgb a #255 #255 * @4 #60 $\N2 } #1048503 #20 $\N2 } #1048502 #206 $\N2 } #1048501 #684 } #1048500 + #20 * a #206;
+
+_dr3

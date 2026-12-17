@@ -1,6 +1,6 @@
 import Formal.Semantics
 
-namespace A0.ArenaSearch
+namespace K0.ArenaSearch
 
 def arenaSize : Nat := 1048576
 
@@ -37,4 +37,4 @@ theorem pure_no_arena_mutation {e e' : Expr} {oracle : Nat → Nat} {mem mem' : 
   have h := pure_no_mutation ht hs
   exact ⟨fun i => by rw [h.2], fun _ => rfl⟩
 
-end A0.ArenaSearch
+end K0.ArenaSearch

@@ -1,6 +1,6 @@
 /-
   Formal/RegAllocMem2Reg.lean
-  Theorem 15 (A0 v3.0): Mem2Reg Scratchpad Promotion, Pure CSE, and LICM Soundness.
+  Theorem 15 (K0 v3.0): Mem2Reg Scratchpad Promotion, Pure CSE, and LICM Soundness.
   Zero Mathlib, zero `sorry`.
 -/
 

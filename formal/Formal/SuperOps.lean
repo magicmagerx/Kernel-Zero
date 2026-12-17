@@ -1,6 +1,6 @@
 import Formal.Preservation
 
-namespace A0.SuperOps
+namespace K0.SuperOps
 
 /-- Branchless pure clamp: min(max(x, lo), hi) using saturating subtraction. -/
 def mkClamp (x lo hi : Expr) : Expr :=
@@ -131,4 +131,4 @@ theorem mkDotLoop_state {Γ : List Ty} {count wBase xBase : Expr}
     (HasType.lam hLoop (EffLe.refl _))
     (HasType.store (HasType.lit 254) (HasType.lit 0))
 
-end A0.SuperOps
+end K0.SuperOps

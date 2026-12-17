@@ -1,11 +1,11 @@
 import time
 from typing import Optional
 
-from a0 import A0Runtime
+from k0 import K0Runtime
 
 
 class A0HostTools:
-    """Zero-dependency live external host tool router for `sys_io.a0lib` / `ffi_bridge.a0lib` 64-bit RPC frames."""
+    """Zero-dependency live external host tool router for `sys_io.k0lib` / `ffi_bridge.k0lib` 64-bit RPC frames."""
 
     def __init__(self) -> None:
         self.kv: dict[int, int] = {}
@@ -48,12 +48,12 @@ class A0HostTools:
 
     def call_silicon(
         self,
-        rt: A0Runtime,
+        rt: K0Runtime,
         kernel_name: str,
         ch0: int = 0,
         arg0: int = 0,
     ) -> tuple[int, int, list[tuple[int, int]], Optional[int]]:
-        """Execute an `A0` `sys_io` kernel on x86-64 silicon, handling its `!10` -> `~11` RPC."""
+        """Execute an `K0` `sys_io` kernel on x86-64 silicon, handling its `!10` -> `~11` RPC."""
         # Phase 1: capture !10 RPC request frame
         _, _, emits1 = rt.run_io(kernel_name, arg0, ch0, 0)
         req: Optional[int] = None

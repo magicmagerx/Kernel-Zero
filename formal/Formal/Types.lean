@@ -1,6 +1,6 @@
 import Formal.Syntax
 
-namespace A0
+namespace K0
 
 /-- Syntax-directed static typing & 3-tier effect judgment: Γ ⊢ e : (ε, T). -/
 inductive HasType : List Ty → Expr → Eff → Ty → Prop where
@@ -102,4 +102,4 @@ def typecheck (Γ : List Ty) : Expr → Option (Eff × Ty)
       | some (ε₁, .nat), some (ε₂, .nat) => some (Eff.join ε₁ (Eff.join ε₂ .state), .nat)
       | _, _ => none
 
-end A0
+end K0

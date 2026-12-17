@@ -1,6 +1,6 @@
 import Formal.Semantics
 
-namespace A0.Fusion
+namespace K0.Fusion
 
 /-- Partitioned multi-agent memory address: agent `aid` owns `[aid*256 .. aid*256 + 255]`. -/
 def sliceAddr (aid idx : Nat) : Nat := aid * 256 + (idx % 256)
@@ -58,4 +58,4 @@ theorem stepAgent_isolates_other_agents {a₁ a₂ i : Nat} {oracle : Nat → Na
         exact beq_false_of_ne (Ne.symm h)
       simp [hne]
 
-end A0.Fusion
+end K0.Fusion

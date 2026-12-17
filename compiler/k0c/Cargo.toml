@@ -1,0 +1,21 @@
+[package]
+name = "k0c"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "k0c"
+path = "src/lib.rs"
+
+[[bin]]
+name = "k0c"
+path = "src/main.rs"
+
+[[bin]]
+name = "k0"
+path = "src/bin/k0.rs"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

@@ -1,6 +1,6 @@
 /-
   Formal/DivModOpt.lean
-  Theorem 14 (A0 v2.9): Total Unsigned Div/Mod, Power-of-Two Shift Reduction,
+  Theorem 14 (K0 v2.9): Total Unsigned Div/Mod, Power-of-Two Shift Reduction,
   and Closed-Form Scalar Evolution (SCEV) for Pure Linear Additive Loops.
   Zero Mathlib, zero `sorry`.
 -/

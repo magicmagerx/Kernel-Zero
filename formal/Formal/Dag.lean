@@ -1,9 +1,9 @@
 import Formal.Fusion
 
-namespace A0.Dag
+namespace K0.Dag
 
-open A0
-open A0.Fusion
+open K0
+open K0.Fusion
 
 /-- Multi-channel bus state for a single DAG invocation. -/
 structure ChBus where
@@ -94,4 +94,4 @@ theorem dag_isolates_external_slices (fuel N ext i : Nat) (nodes : List DagNode)
       · exact runNode_isolates_other_agents fuel hne mm bus n.body
       · rfl
 
-end A0.Dag
+end K0.Dag

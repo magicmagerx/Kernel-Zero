@@ -1,4 +1,4 @@
-namespace A0
+namespace K0
 
 /-- 3-tier static effect lattice: pure < state (L1 scratchpad) < agent (external I/O). -/
 inductive Eff where
@@ -54,7 +54,7 @@ def BinOp.toCompact : BinOp → String
   | .bor  => "|"
   | .shr  => ">"
 
-/-- Core A0 AST using De Bruijn indices, bounded loops, L1 scratchpad, and agent I/O. -/
+/-- Core K0 AST using De Bruijn indices, bounded loops, L1 scratchpad, and agent I/O. -/
 inductive Expr where
   | var   : Nat → Expr
   | lit   : Nat → Expr
@@ -116,4 +116,4 @@ def Expr.toCompact : Expr → String
   | .load i       => s!"[ {i.toCompact}"
   | .store i v    => s!"] {i.toCompact} {v.toCompact}"
 
-end A0
+end K0

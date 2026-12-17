@@ -1,0 +1,41 @@
+// Standalone AVX2 Quantized Risk Scorer (zero Python)
+@lib libs/transformer.k0lib
+
+// 16-dim quantized prototype weights in mem[0..16]
+@mem 0 1
+@mem 1 2
+@mem 2 3
+@mem 3 4
+@mem 4 5
+@mem 5 6
+@mem 6 7
+@mem 7 8
+@mem 8 9
+@mem 9 10
+@mem 10 11
+@mem 11 12
+@mem 12 13
+@mem 13 14
+@mem 14 15
+@mem 15 16
+
+// 16-dim incoming event features in mem[16..32]
+@mem 16 3
+@mem 17 4
+@mem 18 5
+@mem 19 6
+@mem 20 7
+@mem 21 8
+@mem 22 9
+@mem 23 10
+@mem 24 11
+@mem 25 12
+@mem 26 13
+@mem 27 14
+@mem 28 15
+@mem 29 16
+@mem 30 17
+@mem 31 18
+
+// qk_score16: (K #16 #0 #16) >> 2 => 442
+%5f10705d

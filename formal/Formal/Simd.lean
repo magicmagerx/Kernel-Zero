@@ -1,6 +1,6 @@
 import Formal.SuperOps
 
-namespace A0.Simd
+namespace K0.Simd
 
 def dot4Scalar (acc w0 x0 w1 x1 w2 x2 w3 x3 : Nat) : Nat :=
   (((acc + w0 * x0) + w1 * x1) + w2 * x2) + w3 * x3
@@ -15,4 +15,4 @@ theorem dot4_simd_equiv (acc w0 x0 w1 x1 w2 x2 w3 x3 : Nat) :
   unfold dot4Simd dot4Scalar
   omega
 
-end A0.Simd
+end K0.Simd

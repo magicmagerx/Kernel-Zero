@@ -4,7 +4,7 @@ import Formal.VM
 import Formal.Wire
 import Formal.SuperOps
 
-namespace A0.Examples
+namespace K0.Examples
 
 /-- Example 1: Pure curried adder: (λx. λy. x + y) 5 7 -/
 def pureAdd : Expr :=
@@ -53,44 +53,44 @@ def illegalPureLoad : Expr :=
 def illegalStateEmit : Expr :=
   .lam .nat .state (.emit 1 (.lit 7))
 
-#eval ("pureAdd type & VM", typecheck [] pureAdd, A0.VM.run 50 (A0.VM.compile pureAdd))
-#eval ("runAgentZero type & VM", typecheck [] runAgentZero, A0.VM.run 50 (A0.VM.compile runAgentZero))
-#eval ("runAgentFive type & VM", typecheck [] runAgentFive, A0.VM.run 50 (A0.VM.compile runAgentFive))
-#eval ("pureLoopSum type & VM", typecheck [] pureLoopSum, A0.VM.run 100 (A0.VM.compile pureLoopSum))
-#eval ("agentThermostat(0) VM", A0.VM.run 100 (A0.VM.compile agentThermostat) (fun _ => 0))
-#eval ("agentThermostat(7) VM", A0.VM.run 100 (A0.VM.compile agentThermostat) (fun _ => 7))
+#eval ("pureAdd type & VM", typecheck [] pureAdd, K0.VM.run 50 (K0.VM.compile pureAdd))
+#eval ("runAgentZero type & VM", typecheck [] runAgentZero, K0.VM.run 50 (K0.VM.compile runAgentZero))
+#eval ("runAgentFive type & VM", typecheck [] runAgentFive, K0.VM.run 50 (K0.VM.compile runAgentFive))
+#eval ("pureLoopSum type & VM", typecheck [] pureLoopSum, K0.VM.run 100 (K0.VM.compile pureLoopSum))
+#eval ("agentThermostat(0) VM", K0.VM.run 100 (K0.VM.compile agentThermostat) (fun _ => 0))
+#eval ("agentThermostat(7) VM", K0.VM.run 100 (K0.VM.compile agentThermostat) (fun _ => 7))
 
 #eval ("stateCounter compact", stateCounter.toCompact, stateCounter.toCompact.length)
 #eval ("stateCounter type", typecheck [] stateCounter)
 #eval ("stateCounter eval", let r := eval 100 stateCounter; (r.1, r.2.1, memRead r.2.2.1 0))
-#eval ("stateCounter VM", A0.VM.run 100 (A0.VM.compile stateCounter))
+#eval ("stateCounter VM", K0.VM.run 100 (K0.VM.compile stateCounter))
 
 #eval ("illegalPureEmit (expect none)", typecheck [] illegalPureEmit)
 #eval ("illegalPureRecv (expect none)", typecheck [] illegalPureRecv)
 #eval ("illegalPureLoad (expect none)", typecheck [] illegalPureLoad)
 #eval ("illegalStateEmit (expect none)", typecheck [] illegalStateEmit)
 
--- v0.5 Binary Wire Bijection Checks (A0B)
-#eval ("pureAdd wire len & roundtrip", (A0.Wire.encode pureAdd).length, A0.Wire.decode (A0.Wire.encode pureAdd) == some pureAdd)
-#eval ("pureLoopSum wire len & roundtrip", (A0.Wire.encode pureLoopSum).length, A0.Wire.decode (A0.Wire.encode pureLoopSum) == some pureLoopSum)
-#eval ("stateCounter wire len & roundtrip", (A0.Wire.encode stateCounter).length, A0.Wire.decode (A0.Wire.encode stateCounter) == some stateCounter)
-#eval ("agentThermostat wire len & roundtrip", (A0.Wire.encode agentThermostat).length, A0.Wire.decode (A0.Wire.encode agentThermostat) == some agentThermostat)
+-- v0.5 Binary Wire Bijection Checks (K0B)
+#eval ("pureAdd wire len & roundtrip", (K0.Wire.encode pureAdd).length, K0.Wire.decode (K0.Wire.encode pureAdd) == some pureAdd)
+#eval ("pureLoopSum wire len & roundtrip", (K0.Wire.encode pureLoopSum).length, K0.Wire.decode (K0.Wire.encode pureLoopSum) == some pureLoopSum)
+#eval ("stateCounter wire len & roundtrip", (K0.Wire.encode stateCounter).length, K0.Wire.decode (K0.Wire.encode stateCounter) == some stateCounter)
+#eval ("agentThermostat wire len & roundtrip", (K0.Wire.encode agentThermostat).length, K0.Wire.decode (K0.Wire.encode agentThermostat) == some agentThermostat)
 
 -- v0.7 Bitwise, Comparison & Shift Right
 def quantScore : Expr := .shr (.mul (.add (.lit 7) (.lit 3)) (.lit 5)) (.lit 2)
 def bitMaskEq : Expr := .eq (.band (.lit 13) (.lit 7)) (.lit 5)
 def shrOverflow : Expr := .shr (.lit 100) (.lit 64)
 
-#eval ("quantScore(x=7) VM", A0.VM.run 50 (A0.VM.compile quantScore))
-#eval ("bitMaskEq(x=13) VM", A0.VM.run 50 (A0.VM.compile bitMaskEq))
-#eval ("shrOverflow VM", A0.VM.run 50 (A0.VM.compile shrOverflow))
+#eval ("quantScore(x=7) VM", K0.VM.run 50 (K0.VM.compile quantScore))
+#eval ("bitMaskEq(x=13) VM", K0.VM.run 50 (K0.VM.compile bitMaskEq))
+#eval ("shrOverflow VM", K0.VM.run 50 (K0.VM.compile shrOverflow))
 
 -- v0.8 Super-Op Macro Checks
-def clampTest : Expr := A0.SuperOps.mkClamp (.lit 300) (.lit 0) (.lit 255)
-def gateTest : Expr := A0.SuperOps.mkThreshGate (.lit 10) (.lit 8) (.lit 99) (.lit 0)
-def accumTest : Expr := A0.SuperOps.mkAccum (.lit 0) (.lit 42)
+def clampTest : Expr := K0.SuperOps.mkClamp (.lit 300) (.lit 0) (.lit 255)
+def gateTest : Expr := K0.SuperOps.mkThreshGate (.lit 10) (.lit 8) (.lit 99) (.lit 0)
+def accumTest : Expr := K0.SuperOps.mkAccum (.lit 0) (.lit 42)
 def dotTest : Expr :=
-  .app (.lam .nat .state (A0.SuperOps.mkDotLoop (.lit 2) (.lit 0) (.lit 16)))
+  .app (.lam .nat .state (K0.SuperOps.mkDotLoop (.lit 2) (.lit 0) (.lit 16)))
     (.store (.lit 17) (.lit 5))
   -- Wait: let's init mem[0]=3, mem[1]=4, mem[16]=2, mem[17]=5 => 3*2 + 4*5 = 26
 def dotSetup : Expr :=
@@ -98,15 +98,15 @@ def dotSetup : Expr :=
     (.app (.lam .nat .state
       (.app (.lam .nat .state
         (.app (.lam .nat .state
-          (A0.SuperOps.mkDotLoop (.lit 2) (.lit 0) (.lit 16)))
+          (K0.SuperOps.mkDotLoop (.lit 2) (.lit 0) (.lit 16)))
           (.store (.lit 17) (.lit 5))))
         (.store (.lit 16) (.lit 2))))
       (.store (.lit 1) (.lit 4))))
     (.store (.lit 0) (.lit 3))
 
-#eval ("mkClamp(300,0,255)", typecheck [] clampTest, A0.VM.run 50 (A0.VM.compile clampTest))
-#eval ("mkThreshGate(10,8,99,0)", typecheck [] gateTest, A0.VM.run 50 (A0.VM.compile gateTest))
-#eval ("mkAccum(0,42)", typecheck [] accumTest, A0.VM.run 50 (A0.VM.compile accumTest))
-#eval ("mkDotLoop(2,0,16) => 3*2+4*5=26", typecheck [] dotSetup, A0.VM.run 200 (A0.VM.compile dotSetup))
+#eval ("mkClamp(300,0,255)", typecheck [] clampTest, K0.VM.run 50 (K0.VM.compile clampTest))
+#eval ("mkThreshGate(10,8,99,0)", typecheck [] gateTest, K0.VM.run 50 (K0.VM.compile gateTest))
+#eval ("mkAccum(0,42)", typecheck [] accumTest, K0.VM.run 50 (K0.VM.compile accumTest))
+#eval ("mkDotLoop(2,0,16) => 3*2+4*5=26", typecheck [] dotSetup, K0.VM.run 200 (K0.VM.compile dotSetup))
 
-end A0.Examples
+end K0.Examples

@@ -1,6 +1,6 @@
 import Formal.Types
 
-namespace A0
+namespace K0
 
 /-- Value predicate (canonical normal forms). -/
 def isValBool : Expr → Bool
@@ -486,10 +486,10 @@ theorem progress_aux {oracle : Nat → Nat} {mem : Mem} {Γ : List Ty} {e : Expr
         | bin _ _ _ | ifz _ _ _ | app _ _ | emit _ _ | loop _ _ _ | load _ | store _ _ =>
             exact ⟨(evi, mi, .store idx' val), by simp [step, hsi]⟩
 
-/-- Theorem 3 (Progress): Every closed, well-typed A0 program is a value or can step. -/
+/-- Theorem 3 (Progress): Every closed, well-typed K0 program is a value or can step. -/
 theorem progress {oracle : Nat → Nat} {mem : Mem} {e : Expr} {ε : Eff} {T : Ty}
     (ht : HasType [] e ε T) :
     isValBool e = true ∨ ∃ r, step oracle mem e = some r :=
   progress_aux ht rfl
 
-end A0
+end K0

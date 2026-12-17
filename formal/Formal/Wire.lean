@@ -1,6 +1,6 @@
 import Formal.Syntax
 
-namespace A0.Wire
+namespace K0.Wire
 
 def encodeEff : Eff → Nat
   | .pure  => 0
@@ -294,4 +294,4 @@ theorem wire_roundtrip (e : Expr) : decode (encode e) = some e := by
   simp only [List.append_nil] at h
   simp [decode, h]
 
-end A0.Wire
+end K0.Wire

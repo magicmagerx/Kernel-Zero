@@ -1,10 +1,10 @@
 import Formal.VM
 
-namespace A0.Correctness
+namespace K0.Correctness
 
-open A0.VM
+open K0.VM
 
-/-- Pure first-order closed fragment of A0. -/
+/-- Pure first-order closed fragment of K0. -/
 inductive IsPureFO : Expr → Prop where
   | lit (n : Nat) : IsPureFO (.lit n)
   | bin (op : BinOp) {a b : Expr} : IsPureFO a → IsPureFO b → IsPureFO (.bin op a b)
@@ -100,4 +100,4 @@ theorem compile_fo_correct (e : Expr) (h : IsPureFO e) (v : Nat)
   rw [h1]
   rfl
 
-end A0.Correctness
+end K0.Correctness

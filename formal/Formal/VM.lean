@@ -1,8 +1,8 @@
 import Formal.Syntax
 
-namespace A0.VM
+namespace K0.VM
 
-/-- Flat bytecode instruction set for A0 v1.0. -/
+/-- Flat bytecode instruction set for K0 v1.0. -/
 inductive Instr where
   | access  : Nat → Instr
   | lit     : Nat → Instr
@@ -23,7 +23,7 @@ inductive Val where
   | clos : List Val → List Instr → Val
   deriving Repr
 
-/-- Single-pass linear compiler from A0 AST to flat VM bytecode. -/
+/-- Single-pass linear compiler from K0 AST to flat VM bytecode. -/
 def compile : Expr → List Instr
   | .var i        => [.access i]
   | .lit n        => [.lit n]
@@ -123,4 +123,4 @@ theorem compile_lit_exec (oracle : Nat → Nat) (fuel : Nat) (env : List Val) (s
     vmExec oracle (fuel + 2) env (compile (.lit n)) stk mem log = some (.nat n :: stk, mem, log) := by
   rfl
 
-end A0.VM
+end K0.VM

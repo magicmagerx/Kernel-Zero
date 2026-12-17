@@ -1,6 +1,6 @@
 import Formal.Semantics
 
-namespace A0
+namespace K0
 
 -- ============================================================
 -- Effect Lattice Lemmas (1-line rank-based proofs)
@@ -447,4 +447,4 @@ theorem eval_state_no_events {e : Expr} {ε : Eff} {T : Ty}
     (eval fuel e oracle mem).2.1 = [] :=
   eval_state_no_events_aux oracle fuel mem [] 0 ht hle
 
-end A0
+end K0
