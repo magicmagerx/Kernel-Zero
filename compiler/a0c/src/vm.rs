@@ -1,0 +1,511 @@
+use crate::ast::{Event, Expr};
+
+pub const ARENA_LEN: usize = 1 << 20;
+pub const ARENA_MASK: usize = ARENA_LEN - 1;
+
+#[derive(Debug, Clone)]
+pub enum Instr {
+    Access(usize),
+    Lit(u64),
+    Add,
+    Sub,
+    Mul,
+    Branch(Vec<Instr>, Vec<Instr>),
+    Closure(Vec<Instr>),
+    Call,
+    Emit(u64),
+    Recv(u64),
+    Loop(Vec<Instr>),
+    Load,
+    Store,
+    Eq,
+    Band,
+    Bor,
+    Shr,
+    ArenaLoad,
+    ArenaStore,
+    ArenaDot,
+    WhileBounded(Vec<Instr>),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Val {
+    Nat(u64),
+    Clos(Vec<Val>, Vec<Instr>),
+}
+
+impl PartialEq for Instr {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Instr::Access(a), Instr::Access(b)) => a == b,
+            (Instr::Lit(a), Instr::Lit(b)) => a == b,
+            (Instr::Add, Instr::Add) => true,
+            (Instr::Sub, Instr::Sub) => true,
+            (Instr::Mul, Instr::Mul) => true,
+            (Instr::Branch(t1, f1), Instr::Branch(t2, f2)) => t1 == t2 && f1 == f2,
+            (Instr::Closure(b1), Instr::Closure(b2)) => b1 == b2,
+            (Instr::Call, Instr::Call) => true,
+            (Instr::Emit(a), Instr::Emit(b)) => a == b,
+            (Instr::Recv(a), Instr::Recv(b)) => a == b,
+            (Instr::Loop(b1), Instr::Loop(b2)) => b1 == b2,
+            (Instr::Load, Instr::Load) => true,
+            (Instr::Store, Instr::Store) => true,
+            (Instr::Eq, Instr::Eq) => true,
+            (Instr::Band, Instr::Band) => true,
+            (Instr::Bor, Instr::Bor) => true,
+            (Instr::Shr, Instr::Shr) => true,
+            (Instr::ArenaLoad, Instr::ArenaLoad) => true,
+            (Instr::ArenaStore, Instr::ArenaStore) => true,
+            (Instr::ArenaDot, Instr::ArenaDot) => true,
+            (Instr::WhileBounded(b1), Instr::WhileBounded(b2)) => b1 == b2,
+            _ => false,
+        }
+    }
+}
+
+impl Eq for Instr {}
+
+pub fn compile(expr: &Expr) -> Vec<Instr> {
+    match expr {
+        Expr::Var(i) => vec![Instr::Access(*i as usize)],
+        Expr::Lit(n) => vec![Instr::Lit(*n)],
+        Expr::Add(e1, e2) => {
+            let mut out = compile(e1);
+            out.extend(compile(e2));
+            out.push(Instr::Add);
+            out
+        }
+        Expr::Sub(e1, e2) => {
+            let mut out = compile(e1);
+            out.extend(compile(e2));
+            out.push(Instr::Sub);
+            out
+        }
+        Expr::Mul(e1, e2) => {
+            let mut out = compile(e1);
+            out.extend(compile(e2));
+            out.push(Instr::Mul);
+            out
+        }
+        Expr::Ifz(c, t, f) => {
+            let mut out = compile(c);
+            out.push(Instr::Branch(compile(t), compile(f)));
+            out
+        }
+        Expr::Lam(_, _, body) => vec![Instr::Closure(compile(body))],
+        Expr::App(f, a) => {
+            let mut out = compile(f);
+            out.extend(compile(a));
+            out.push(Instr::Call);
+            out
+        }
+        Expr::Emit(ch, e) => {
+            let mut out = compile(e);
+            out.push(Instr::Emit(*ch));
+            out
+        }
+        Expr::Recv(ch) => vec![Instr::Recv(*ch)],
+        Expr::Loop(n, init, body) => {
+            let mut out = compile(n);
+            out.extend(compile(init));
+            out.push(Instr::Loop(compile(body)));
+            out
+        }
+        Expr::Load(idx) => {
+            let mut out = compile(idx);
+            out.push(Instr::Load);
+            out
+        }
+        Expr::Store(idx, val) => {
+            let mut out = compile(idx);
+            out.extend(compile(val));
+            out.push(Instr::Store);
+            out
+        }
+        Expr::Eq(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::Eq);
+            out
+        }
+        Expr::Band(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::Band);
+            out
+        }
+        Expr::Bor(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::Bor);
+            out
+        }
+        Expr::Shr(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::Shr);
+            out
+        }
+        Expr::ArenaLoad(idx) => {
+            let mut out = compile(idx);
+            out.push(Instr::ArenaLoad);
+            out
+        }
+        Expr::ArenaStore(i, v) => {
+            let mut out = compile(i);
+            out.extend(compile(v));
+            out.push(Instr::ArenaStore);
+            out
+        }
+        Expr::ArenaDot(n, wb, xb) => {
+            let mut out = compile(n);
+            out.extend(compile(wb));
+            out.extend(compile(xb));
+            out.push(Instr::ArenaDot);
+            out
+        }
+        Expr::WhileBounded(n, init, body) => {
+            let mut out = compile(n);
+            out.extend(compile(init));
+            out.push(Instr::WhileBounded(compile(body)));
+            out
+        }
+    }
+}
+
+pub fn code_size(code: &[Instr]) -> usize {
+    let mut count = 0;
+    for instr in code {
+        count += 1;
+        match instr {
+            Instr::Branch(t, f) => count += code_size(t) + code_size(f),
+            Instr::Closure(b) | Instr::Loop(b) | Instr::WhileBounded(b) => count += code_size(b),
+            _ => {}
+        }
+    }
+    count
+}
+
+fn vm_exec(
+    oracle: &dyn Fn(u64) -> u64,
+    fuel: usize,
+    env: &[Val],
+    code: &[Instr],
+    stk: &mut Vec<Val>,
+    mem: &mut [u64; 256],
+    arena: &mut [u64],
+    log: &mut Vec<Event>,
+) -> Option<()> {
+    if fuel == 0 {
+        return None;
+    }
+    let mut f = fuel;
+    let mut pc = 0;
+    let mut active_code: Vec<Instr> = code.to_vec();
+
+    while pc < active_code.len() {
+        if f == 0 {
+            return None;
+        }
+        f -= 1;
+        match &active_code[pc] {
+            Instr::Access(i) => {
+                let idx = env.len().checked_sub(1 + *i)?;
+                stk.push(env[idx].clone());
+                pc += 1;
+            }
+            Instr::Lit(n) => {
+                stk.push(Val::Nat(*n));
+                pc += 1;
+            }
+            Instr::Add => {
+                let m = match stk.pop()? {
+                    Val::Nat(m) => m,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(n.wrapping_add(m)));
+                pc += 1;
+            }
+            Instr::Sub => {
+                let m = match stk.pop()? {
+                    Val::Nat(m) => m,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(n.saturating_sub(m)));
+                pc += 1;
+            }
+            Instr::Mul => {
+                let m = match stk.pop()? {
+                    Val::Nat(m) => m,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(n.wrapping_mul(m)));
+                pc += 1;
+            }
+            Instr::Branch(t_code, f_code) => {
+                let cond = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                let chosen = if cond == 0 { t_code.clone() } else { f_code.clone() };
+                let rest = active_code[pc + 1..].to_vec();
+                active_code = chosen;
+                active_code.extend(rest);
+                pc = 0;
+            }
+            Instr::Closure(body) => {
+                stk.push(Val::Clos(env.to_vec(), body.clone()));
+                pc += 1;
+            }
+            Instr::Call => {
+                let arg = stk.pop()?;
+                let (mut cenv, body) = match stk.pop()? {
+                    Val::Clos(e, b) => (e, b),
+                    _ => return None,
+                };
+                cenv.push(arg);
+                let mut sub_stk = Vec::with_capacity(4);
+                vm_exec(oracle, f, &cenv, &body, &mut sub_stk, mem, arena, log)?;
+                if sub_stk.len() != 1 {
+                    return None;
+                }
+                stk.push(sub_stk.pop()?);
+                pc += 1;
+            }
+            Instr::Emit(ch) => {
+                let n = match stk.last()? {
+                    Val::Nat(n) => *n,
+                    _ => return None,
+                };
+                log.push(Event::Emit {
+                    channel: *ch,
+                    payload: n,
+                });
+                pc += 1;
+            }
+            Instr::Recv(ch) => {
+                let v = oracle(*ch);
+                stk.push(Val::Nat(v));
+                log.push(Event::Recv {
+                    channel: *ch,
+                    val: v,
+                });
+                pc += 1;
+            }
+            Instr::Loop(body) => {
+                let mut acc = match stk.pop()? {
+                    Val::Nat(a) => a,
+                    _ => return None,
+                };
+                let count = match stk.pop()? {
+                    Val::Nat(k) => k,
+                    _ => return None,
+                };
+                let mut sub_env = env.to_vec();
+                sub_env.push(Val::Nat(acc));
+                let mut sub_stk = Vec::with_capacity(4);
+                for _ in 0..count {
+                    *sub_env.last_mut()? = Val::Nat(acc);
+                    sub_stk.clear();
+                    vm_exec(oracle, f, &sub_env, body, &mut sub_stk, mem, arena, log)?;
+                    acc = match sub_stk.as_slice() {
+                        [Val::Nat(next_acc)] => *next_acc,
+                        _ => return None,
+                    };
+                }
+                stk.push(Val::Nat(acc));
+                pc += 1;
+            }
+            Instr::Load => {
+                let idx = match stk.pop()? {
+                    Val::Nat(i) => (i as usize) & 255,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(mem[idx]));
+                pc += 1;
+            }
+            Instr::Store => {
+                let val = match stk.pop()? {
+                    Val::Nat(v) => v,
+                    _ => return None,
+                };
+                let idx = match stk.pop()? {
+                    Val::Nat(i) => (i as usize) & 255,
+                    _ => return None,
+                };
+                mem[idx] = val;
+                stk.push(Val::Nat(val));
+                pc += 1;
+            }
+            Instr::Eq => {
+                let m = match stk.pop()? {
+                    Val::Nat(m) => m,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(if n == m { 1 } else { 0 }));
+                pc += 1;
+            }
+            Instr::Band => {
+                let m = match stk.pop()? {
+                    Val::Nat(m) => m,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(n & m));
+                pc += 1;
+            }
+            Instr::Bor => {
+                let m = match stk.pop()? {
+                    Val::Nat(m) => m,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(n | m));
+                pc += 1;
+            }
+            Instr::Shr => {
+                let m = match stk.pop()? {
+                    Val::Nat(m) => m,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(if m >= 64 { 0 } else { n >> m }));
+                pc += 1;
+            }
+            Instr::ArenaLoad => {
+                let idx = match stk.pop()? {
+                    Val::Nat(i) => (i as usize) & ARENA_MASK,
+                    _ => return None,
+                };
+                let v = if idx < arena.len() { arena[idx] } else { 0 };
+                stk.push(Val::Nat(v));
+                pc += 1;
+            }
+            Instr::ArenaStore => {
+                let val = match stk.pop()? {
+                    Val::Nat(v) => v,
+                    _ => return None,
+                };
+                let idx = match stk.pop()? {
+                    Val::Nat(i) => (i as usize) & ARENA_MASK,
+                    _ => return None,
+                };
+                if idx < arena.len() {
+                    arena[idx] = val;
+                }
+                stk.push(Val::Nat(val));
+                pc += 1;
+            }
+            Instr::ArenaDot => {
+                let xb = match stk.pop()? {
+                    Val::Nat(x) => x as usize,
+                    _ => return None,
+                };
+                let wb = match stk.pop()? {
+                    Val::Nat(w) => w as usize,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(k) => k as usize,
+                    _ => return None,
+                };
+                let mut acc = 0u64;
+                for i in 0..n {
+                    let wv = arena.get((wb.wrapping_add(i)) & ARENA_MASK).copied().unwrap_or(0);
+                    let xv = arena.get((xb.wrapping_add(i)) & ARENA_MASK).copied().unwrap_or(0);
+                    acc = acc.wrapping_add(wv.wrapping_mul(xv));
+                }
+                stk.push(Val::Nat(acc));
+                pc += 1;
+            }
+            Instr::WhileBounded(body) => {
+                let mut acc = match stk.pop()? {
+                    Val::Nat(a) => a,
+                    _ => return None,
+                };
+                let count = match stk.pop()? {
+                    Val::Nat(k) => k,
+                    _ => return None,
+                };
+                let mut sub_env = env.to_vec();
+                sub_env.push(Val::Nat(acc));
+                let mut sub_stk = Vec::with_capacity(4);
+                for _ in 0..count {
+                    if (acc >> 63) == 0 {
+                        break;
+                    }
+                    *sub_env.last_mut()? = Val::Nat(acc);
+                    sub_stk.clear();
+                    vm_exec(oracle, f, &sub_env, body, &mut sub_stk, mem, arena, log)?;
+                    acc = match sub_stk.as_slice() {
+                        [Val::Nat(next_acc)] => *next_acc,
+                        _ => return None,
+                    };
+                }
+                stk.push(Val::Nat(acc));
+                pc += 1;
+            }
+        }
+    }
+    Some(())
+}
+
+pub fn run_with_mem_arena(
+    fuel: usize,
+    code: &[Instr],
+    oracle: &dyn Fn(u64) -> u64,
+    mem: &mut [u64; 256],
+    arena: &mut [u64],
+) -> Option<(Val, Vec<Event>)> {
+    let mut stk = Vec::with_capacity(8);
+    let mut log = Vec::new();
+    vm_exec(oracle, fuel, &[], code, &mut stk, mem, arena, &mut log)?;
+    if stk.len() == 1 {
+        Some((stk.pop()?, log))
+    } else {
+        None
+    }
+}
+
+#[allow(dead_code)]
+pub fn run_with_mem(
+    fuel: usize,
+    code: &[Instr],
+    oracle: &dyn Fn(u64) -> u64,
+    mem: &mut [u64; 256],
+) -> Option<(Val, Vec<Event>)> {
+    let mut arena = vec![0u64; ARENA_LEN];
+    run_with_mem_arena(fuel, code, oracle, mem, &mut arena)
+}
+
+pub fn run(fuel: usize, code: &[Instr], oracle: &dyn Fn(u64) -> u64) -> Option<(Val, Vec<Event>, u64)> {
+    let mut mem = [0u64; 256];
+    let mut arena = vec![0u64; ARENA_LEN];
+    let (v, log) = run_with_mem_arena(fuel, code, oracle, &mut mem, &mut arena)?;
+    Some((v, log, mem[0]))
+}

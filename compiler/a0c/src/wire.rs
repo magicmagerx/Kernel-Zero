@@ -1,0 +1,304 @@
+use crate::ast::{Eff, Expr, Ty};
+
+pub fn encode_uleb128(mut v: u64, out: &mut Vec<u8>) {
+    loop {
+        let mut byte = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if v == 0 {
+            break;
+        }
+    }
+}
+
+pub fn decode_uleb128(bytes: &[u8], pos: &mut usize) -> Result<u64, String> {
+    let mut result: u64 = 0;
+    let mut shift: u32 = 0;
+    loop {
+        if *pos >= bytes.len() {
+            return Err("unexpected EOF in LEB128".to_string());
+        }
+        let byte = bytes[*pos];
+        *pos += 1;
+        if shift >= 64 {
+            return Err("LEB128 overflow".to_string());
+        }
+        result |= ((byte & 0x7F) as u64) << shift;
+        if (byte & 0x80) == 0 {
+            return Ok(result);
+        }
+        shift += 7;
+    }
+}
+
+fn encode_eff(eff: Eff) -> u8 {
+    match eff {
+        Eff::Pure => 0,
+        Eff::State => 1,
+        Eff::Agent => 2,
+    }
+}
+
+fn decode_eff(bytes: &[u8], pos: &mut usize) -> Result<Eff, String> {
+    match decode_uleb128(bytes, pos)? {
+        0 => Ok(Eff::Pure),
+        1 => Ok(Eff::State),
+        2 => Ok(Eff::Agent),
+        v => Err(format!("invalid eff tag {v}")),
+    }
+}
+
+fn encode_ty(ty: &Ty, out: &mut Vec<u8>) {
+    match ty {
+        Ty::Nat => out.push(0),
+        Ty::Fn(a, eff, b) => {
+            out.push(1);
+            encode_ty(a, out);
+            out.push(encode_eff(*eff));
+            encode_ty(b, out);
+        }
+    }
+}
+
+fn decode_ty(bytes: &[u8], pos: &mut usize) -> Result<Ty, String> {
+    match decode_uleb128(bytes, pos)? {
+        0 => Ok(Ty::Nat),
+        1 => {
+            let a = decode_ty(bytes, pos)?;
+            let eff = decode_eff(bytes, pos)?;
+            let b = decode_ty(bytes, pos)?;
+            Ok(Ty::Fn(Box::new(a), eff, Box::new(b)))
+        }
+        v => Err(format!("invalid ty tag {v}")),
+    }
+}
+
+fn encode_expr_into(expr: &Expr, out: &mut Vec<u8>) {
+    match expr {
+        Expr::Var(i) => {
+            out.push(0);
+            encode_uleb128(*i, out);
+        }
+        Expr::Lit(n) => {
+            out.push(1);
+            encode_uleb128(*n, out);
+        }
+        Expr::Add(a, b) => {
+            out.push(2);
+            encode_expr_into(a, out);
+            encode_expr_into(b, out);
+        }
+        Expr::Sub(a, b) => {
+            out.push(3);
+            encode_expr_into(a, out);
+            encode_expr_into(b, out);
+        }
+        Expr::Mul(a, b) => {
+            out.push(4);
+            encode_expr_into(a, out);
+            encode_expr_into(b, out);
+        }
+        Expr::Ifz(c, t, f) => {
+            out.push(5);
+            encode_expr_into(c, out);
+            encode_expr_into(t, out);
+            encode_expr_into(f, out);
+        }
+        Expr::Lam(a, eff, b) => {
+            out.push(6);
+            encode_ty(a, out);
+            out.push(encode_eff(*eff));
+            encode_expr_into(b, out);
+        }
+        Expr::App(f, a) => {
+            out.push(7);
+            encode_expr_into(f, out);
+            encode_expr_into(a, out);
+        }
+        Expr::Emit(ch, e) => {
+            out.push(8);
+            encode_uleb128(*ch, out);
+            encode_expr_into(e, out);
+        }
+        Expr::Recv(ch) => {
+            out.push(9);
+            encode_uleb128(*ch, out);
+        }
+        Expr::Loop(n, i, b) => {
+            out.push(10);
+            encode_expr_into(n, out);
+            encode_expr_into(i, out);
+            encode_expr_into(b, out);
+        }
+        Expr::Load(idx) => {
+            out.push(11);
+            encode_expr_into(idx, out);
+        }
+        Expr::Store(i, v) => {
+            out.push(12);
+            encode_expr_into(i, out);
+            encode_expr_into(v, out);
+        }
+        Expr::Eq(a, b) => {
+            out.push(13);
+            encode_expr_into(a, out);
+            encode_expr_into(b, out);
+        }
+        Expr::Band(a, b) => {
+            out.push(14);
+            encode_expr_into(a, out);
+            encode_expr_into(b, out);
+        }
+        Expr::Bor(a, b) => {
+            out.push(15);
+            encode_expr_into(a, out);
+            encode_expr_into(b, out);
+        }
+        Expr::Shr(a, b) => {
+            out.push(16);
+            encode_expr_into(a, out);
+            encode_expr_into(b, out);
+        }
+        Expr::ArenaLoad(idx) => {
+            out.push(17);
+            encode_expr_into(idx, out);
+        }
+        Expr::ArenaStore(idx, val) => {
+            out.push(18);
+            encode_expr_into(idx, out);
+            encode_expr_into(val, out);
+        }
+        Expr::ArenaDot(n, wb, xb) => {
+            out.push(19);
+            encode_expr_into(n, out);
+            encode_expr_into(wb, out);
+            encode_expr_into(xb, out);
+        }
+        Expr::WhileBounded(n, init, body) => {
+            out.push(20);
+            encode_expr_into(n, out);
+            encode_expr_into(init, out);
+            encode_expr_into(body, out);
+        }
+    }
+}
+
+pub fn encode_a0b(expr: &Expr) -> Vec<u8> {
+    let mut out = Vec::with_capacity(32);
+    encode_expr_into(expr, &mut out);
+    out
+}
+
+fn decode_expr_at(bytes: &[u8], pos: &mut usize) -> Result<Expr, String> {
+    match decode_uleb128(bytes, pos)? {
+        0 => Ok(Expr::Var(decode_uleb128(bytes, pos)?)),
+        1 => Ok(Expr::Lit(decode_uleb128(bytes, pos)?)),
+        2 => {
+            let a = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Add(Box::new(a), Box::new(b)))
+        }
+        3 => {
+            let a = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Sub(Box::new(a), Box::new(b)))
+        }
+        4 => {
+            let a = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Mul(Box::new(a), Box::new(b)))
+        }
+        5 => {
+            let c = decode_expr_at(bytes, pos)?;
+            let t = decode_expr_at(bytes, pos)?;
+            let f = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Ifz(Box::new(c), Box::new(t), Box::new(f)))
+        }
+        6 => {
+            let a = decode_ty(bytes, pos)?;
+            let eff = decode_eff(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Lam(a, eff, Box::new(b)))
+        }
+        7 => {
+            let f = decode_expr_at(bytes, pos)?;
+            let a = decode_expr_at(bytes, pos)?;
+            Ok(Expr::App(Box::new(f), Box::new(a)))
+        }
+        8 => {
+            let ch = decode_uleb128(bytes, pos)?;
+            let e = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Emit(ch, Box::new(e)))
+        }
+        9 => Ok(Expr::Recv(decode_uleb128(bytes, pos)?)),
+        10 => {
+            let n = decode_expr_at(bytes, pos)?;
+            let i = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Loop(Box::new(n), Box::new(i), Box::new(b)))
+        }
+        11 => {
+            let idx = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Load(Box::new(idx)))
+        }
+        12 => {
+            let i = decode_expr_at(bytes, pos)?;
+            let v = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Store(Box::new(i), Box::new(v)))
+        }
+        13 => {
+            let a = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Eq(Box::new(a), Box::new(b)))
+        }
+        14 => {
+            let a = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Band(Box::new(a), Box::new(b)))
+        }
+        15 => {
+            let a = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Bor(Box::new(a), Box::new(b)))
+        }
+        16 => {
+            let a = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Shr(Box::new(a), Box::new(b)))
+        }
+        17 => {
+            let idx = decode_expr_at(bytes, pos)?;
+            Ok(Expr::ArenaLoad(Box::new(idx)))
+        }
+        18 => {
+            let i = decode_expr_at(bytes, pos)?;
+            let v = decode_expr_at(bytes, pos)?;
+            Ok(Expr::ArenaStore(Box::new(i), Box::new(v)))
+        }
+        19 => {
+            let n = decode_expr_at(bytes, pos)?;
+            let wb = decode_expr_at(bytes, pos)?;
+            let xb = decode_expr_at(bytes, pos)?;
+            Ok(Expr::ArenaDot(Box::new(n), Box::new(wb), Box::new(xb)))
+        }
+        20 => {
+            let n = decode_expr_at(bytes, pos)?;
+            let i = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::WhileBounded(Box::new(n), Box::new(i), Box::new(b)))
+        }
+        tag => Err(format!("invalid AST tag {tag}")),
+    }
+}
+
+pub fn decode_a0b(bytes: &[u8]) -> Result<Expr, String> {
+    let mut pos = 0;
+    let expr = decode_expr_at(bytes, &mut pos)?;
+    if pos != bytes.len() {
+        return Err(format!("trailing bytes in A0B stream at {pos}/{}", bytes.len()));
+    }
+    Ok(expr)
+}
