@@ -463,7 +463,7 @@ impl<'a> SugarDesugarer<'a> {
                 };
                 Ok((format!("$ {f} {a}"), eff))
             }
-            '+' | '-' | '*' | '=' | '&' | '|' | '>' | ']' | '}' | 'A' => {
+            '+' | '-' | '*' | '=' | '&' | '|' | '>' | '/' | ':' | ']' | '}' | 'A' => {
                 let (a, e1) = self.desugar_expr()?;
                 let (b, e2) = self.desugar_expr()?;
                 let base = if matches!(ch, ']' | '}' | 'A') {

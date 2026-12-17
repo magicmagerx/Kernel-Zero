@@ -12,6 +12,8 @@ fn collect_channels(expr: &Expr, in_mask: &mut u64, out_mask: &mut u64) -> Resul
         | Expr::Band(a, b)
         | Expr::Bor(a, b)
         | Expr::Shr(a, b)
+        | Expr::Div(a, b)
+        | Expr::Mod(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
         | Expr::ArenaStore(a, b) => {

@@ -14,7 +14,9 @@ pub fn typecheck(gamma: &mut Vec<Ty>, expr: &Expr) -> Option<(Eff, Ty)> {
         | Expr::Eq(e1, e2)
         | Expr::Band(e1, e2)
         | Expr::Bor(e1, e2)
-        | Expr::Shr(e1, e2) => {
+        | Expr::Shr(e1, e2)
+        | Expr::Div(e1, e2)
+        | Expr::Mod(e1, e2) => {
             let (eff1, t1) = typecheck(gamma, e1)?;
             let (eff2, t2) = typecheck(gamma, e2)?;
             if t1 == Ty::Nat && t2 == Ty::Nat {

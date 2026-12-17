@@ -33,6 +33,14 @@ pub fn rewrite_recv_to_var0(expr: &Expr, ch: u64, depth: u64) -> Expr {
             Box::new(rewrite_recv_to_var0(a, ch, depth)),
             Box::new(rewrite_recv_to_var0(b, ch, depth)),
         ),
+        Expr::Div(a, b) => Expr::Div(
+            Box::new(rewrite_recv_to_var0(a, ch, depth)),
+            Box::new(rewrite_recv_to_var0(b, ch, depth)),
+        ),
+        Expr::Mod(a, b) => Expr::Mod(
+            Box::new(rewrite_recv_to_var0(a, ch, depth)),
+            Box::new(rewrite_recv_to_var0(b, ch, depth)),
+        ),
         Expr::Ifz(c, t, f) => Expr::Ifz(
             Box::new(rewrite_recv_to_var0(c, ch, depth)),
             Box::new(rewrite_recv_to_var0(t, ch, depth)),
@@ -108,6 +116,14 @@ pub fn rewrite_emit_to_val(expr: &Expr, ch: u64) -> Expr {
             Box::new(rewrite_emit_to_val(a, ch)),
             Box::new(rewrite_emit_to_val(b, ch)),
         ),
+        Expr::Div(a, b) => Expr::Div(
+            Box::new(rewrite_emit_to_val(a, ch)),
+            Box::new(rewrite_emit_to_val(b, ch)),
+        ),
+        Expr::Mod(a, b) => Expr::Mod(
+            Box::new(rewrite_emit_to_val(a, ch)),
+            Box::new(rewrite_emit_to_val(b, ch)),
+        ),
         Expr::Ifz(c, t, f) => Expr::Ifz(
             Box::new(rewrite_emit_to_val(c, ch)),
             Box::new(rewrite_emit_to_val(t, ch)),
@@ -163,7 +179,9 @@ pub fn max_spill_depth(expr: &Expr) -> usize {
         | Expr::Eq(e1, e2)
         | Expr::Band(e1, e2)
         | Expr::Bor(e1, e2)
-        | Expr::Shr(e1, e2) => max_spill_depth(e1).max(1 + max_spill_depth(e2)),
+        | Expr::Shr(e1, e2)
+        | Expr::Div(e1, e2)
+        | Expr::Mod(e1, e2) => max_spill_depth(e1).max(1 + max_spill_depth(e2)),
         Expr::Ifz(c, t, f) => max_spill_depth(c).max(max_spill_depth(t)).max(max_spill_depth(f)),
         Expr::Emit(_, e) | Expr::Load(e) | Expr::ArenaLoad(e) => max_spill_depth(e),
         Expr::App(f, a) => match f.as_ref() {

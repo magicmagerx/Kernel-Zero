@@ -22,6 +22,8 @@ pub enum Instr {
     Band,
     Bor,
     Shr,
+    Div,
+    Mod,
     ArenaLoad,
     ArenaStore,
     ArenaDot,
@@ -54,6 +56,8 @@ impl PartialEq for Instr {
             (Instr::Band, Instr::Band) => true,
             (Instr::Bor, Instr::Bor) => true,
             (Instr::Shr, Instr::Shr) => true,
+            (Instr::Div, Instr::Div) => true,
+            (Instr::Mod, Instr::Mod) => true,
             (Instr::ArenaLoad, Instr::ArenaLoad) => true,
             (Instr::ArenaStore, Instr::ArenaStore) => true,
             (Instr::ArenaDot, Instr::ArenaDot) => true,
@@ -144,6 +148,18 @@ pub fn compile(expr: &Expr) -> Vec<Instr> {
             let mut out = compile(a);
             out.extend(compile(b));
             out.push(Instr::Shr);
+            out
+        }
+        Expr::Div(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::Div);
+            out
+        }
+        Expr::Mod(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::Mod);
             out
         }
         Expr::ArenaLoad(idx) => {
@@ -395,6 +411,30 @@ fn vm_exec(
                     _ => return None,
                 };
                 stk.push(Val::Nat(if m >= 64 { 0 } else { n >> m }));
+                pc += 1;
+            }
+            Instr::Div => {
+                let m = match stk.pop()? {
+                    Val::Nat(m) => m,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(if m == 0 { 0 } else { n / m }));
+                pc += 1;
+            }
+            Instr::Mod => {
+                let m = match stk.pop()? {
+                    Val::Nat(m) => m,
+                    _ => return None,
+                };
+                let n = match stk.pop()? {
+                    Val::Nat(n) => n,
+                    _ => return None,
+                };
+                stk.push(Val::Nat(if m == 0 { 0 } else { n % m }));
                 pc += 1;
             }
             Instr::ArenaLoad => {

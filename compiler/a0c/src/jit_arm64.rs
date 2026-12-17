@@ -106,6 +106,20 @@ impl Arm64Asm {
         self.emit(0x9AC0_2400 | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
 
+    fn emit_udiv_reg(&mut self, rd: u8, rn: u8, rm: u8) {
+        self.emit(0x9AC0_0800 | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
+    }
+
+    fn emit_msub_reg(&mut self, rd: u8, rn: u8, rm: u8, ra: u8) {
+        self.emit(
+            0x9B00_8000
+                | ((rm as u32) << 16)
+                | ((ra as u32) << 10)
+                | ((rn as u32) << 5)
+                | (rd as u32),
+        );
+    }
+
     fn emit_csel(&mut self, rd: u8, rn: u8, rm: u8, cond: u8) {
         self.emit(
             0x9A80_0000
@@ -257,6 +271,25 @@ impl Arm64Asm {
                 self.emit_cmp_imm(0, 64);
                 self.emit_lsrv_reg(0, 1, 0);
                 self.emit_csel(0, 0, 31, 0b0011); // LO (< 64) -> x0, else 0
+                Ok(())
+            }
+            Expr::Div(e1, e2) => {
+                self.compile_expr(e1, spill_idx)?;
+                self.emit_str_uoff(0, 31, spill_idx);
+                self.compile_expr(e2, spill_idx + 1)?;
+                self.emit_ldr_uoff(1, 31, spill_idx);
+                self.emit_udiv_reg(0, 1, 0);
+                Ok(())
+            }
+            Expr::Mod(e1, e2) => {
+                self.compile_expr(e1, spill_idx)?;
+                self.emit_str_uoff(0, 31, spill_idx);
+                self.compile_expr(e2, spill_idx + 1)?;
+                self.emit_ldr_uoff(1, 31, spill_idx);
+                let zero_patch = self.emit_cbz_placeholder(0);
+                self.emit_udiv_reg(2, 1, 0);
+                self.emit_msub_reg(0, 2, 0, 1);
+                self.patch_cb(zero_patch);
                 Ok(())
             }
             Expr::Ifz(c, t, f) => {

@@ -238,6 +238,24 @@ impl Arm64SimState {
                     .get_reg(ra)
                     .wrapping_add(self.get_reg(rn).wrapping_mul(self.get_reg(rm)));
                 self.set_reg(rd, res);
+            } else if (w & 0xFFE0_8000) == 0x9B00_8000 {
+                // MSUB: Rd = Ra - Rn * Rm
+                let rm = ((w >> 16) & 31) as usize;
+                let ra = ((w >> 10) & 31) as usize;
+                let rn = ((w >> 5) & 31) as usize;
+                let rd = (w & 31) as usize;
+                let res = self
+                    .get_reg(ra)
+                    .wrapping_sub(self.get_reg(rn).wrapping_mul(self.get_reg(rm)));
+                self.set_reg(rd, res);
+            } else if (w & 0xFFE0_FC00) == 0x9AC0_0800 {
+                // UDIV: Rd = if Rm == 0 { 0 } else { Rn / Rm }
+                let rm = ((w >> 16) & 31) as usize;
+                let rn = ((w >> 5) & 31) as usize;
+                let rd = (w & 31) as usize;
+                let d = self.get_reg(rm);
+                let res = if d == 0 { 0 } else { self.get_reg(rn) / d };
+                self.set_reg(rd, res);
             } else if (w & 0xFFE0_FC00) == 0x8A00_0000 {
                 // AND reg
                 let rm = ((w >> 16) & 31) as usize;

@@ -581,6 +581,54 @@ fn cmd_test_golden() -> Result<(), String> {
             oracle_val: 0,
             expected: None,
         },
+        GoldenCase {
+            name: "divByZero",
+            wire: r"/ #42 #0",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 0, vec![], 0)),
+        },
+        GoldenCase {
+            name: "modByZero",
+            wire: r": #42 #0",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 0, vec![], 0)),
+        },
+        GoldenCase {
+            name: "divPow2",
+            wire: r"$ \N0 / a #16 #1000",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 62, vec![], 0)),
+        },
+        GoldenCase {
+            name: "modPow2",
+            wire: r"$ \N0 : a #16 #1000",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 8, vec![], 0)),
+        },
+        GoldenCase {
+            name: "divMagic3_7_10_60",
+            wire: r"$ \N0 + / a #3 + / a #7 + / a #10 / a #60 #100000",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 59284, vec![], 0)),
+        },
+        GoldenCase {
+            name: "divMagic255_360_3329",
+            wire: r"$ \N0 + / a #255 + / a #360 / a #3329 #100000",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 699, vec![], 0)),
+        },
+        GoldenCase {
+            name: "modMagic3329",
+            wire: r"$ \N0 : a #3329 #100000",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 130, vec![], 0)),
+        },
+        GoldenCase {
+            name: "scevLinearLoop",
+            wire: r"^ #10000000 #0 + a #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 30000000, vec![], 0)),
+        },
     ];
 
     for c in cases {
@@ -1474,6 +1522,8 @@ fn expr_uses_arena(expr: &Expr) -> bool {
         | Expr::Band(a, b)
         | Expr::Bor(a, b)
         | Expr::Shr(a, b)
+        | Expr::Div(a, b)
+        | Expr::Mod(a, b)
         | Expr::Store(a, b)
         | Expr::App(a, b) => expr_uses_arena(a) || expr_uses_arena(b),
         Expr::Ifz(a, b, c) | Expr::Loop(a, b, c) | Expr::WhileBounded(a, b, c) => {
@@ -1541,6 +1591,7 @@ fn cmd_daemon() -> Result<(), String> {
     let mut cache: HashMap<String, CachedKernel> = HashMap::new();
     let mut lib = LibPack::default();
     let mut arena = vec![0u64; vm::ARENA_LEN];
+    let mut arena_hi: usize = 0;
     let mut vm_arena = vec![0u64; vm::ARENA_LEN];
 
     for line_res in stdin.lock().lines() {
@@ -1613,6 +1664,9 @@ fn cmd_daemon() -> Result<(), String> {
                     let val = mparts[2].parse::<u64>().unwrap_or(0);
                     arena[idx] = val;
                     vm_arena[idx] = val;
+                    if val != 0 {
+                        arena_hi = arena_hi.max(idx + 1);
+                    }
                     writeln!(out, "OK_ARENA").ok();
                 }
             }
@@ -1886,6 +1940,9 @@ fn cmd_daemon() -> Result<(), String> {
                         };
                         let f = k.buf.as_fn();
                         let val = unsafe { f(arg0, &mut vt as *mut HostVTable) };
+                        if k.uses_arena {
+                            arena_hi = arena.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+                        }
                         let ev_str: Vec<String> = ictx
                             .emits
                             .iter()
@@ -1925,6 +1982,9 @@ fn cmd_daemon() -> Result<(), String> {
                         };
                         let f = k.buf.as_fn();
                         let val = unsafe { f(arg0, &mut vt as *mut HostVTable) };
+                        if k.uses_arena {
+                            arena_hi = arena.iter().rposition(|&x| x != 0).map_or(0, |i| i + 1);
+                        }
                         writeln!(out, "RES {val} {} {}", k.mem[0], dctx.events_count).ok();
                     } else {
                         writeln!(out, "ERR unknown kernel '{name}'").ok();
@@ -1997,7 +2057,7 @@ fn cmd_daemon() -> Result<(), String> {
                             let n_copy = k.mem.len().min(256);
                             init_mem[..n_copy].copy_from_slice(&k.mem[..n_copy]);
                             let init_arena = if k.uses_arena {
-                                Some(arena.as_slice())
+                                Some(&arena[..arena_hi])
                             } else {
                                 None
                             };
@@ -2043,6 +2103,35 @@ fn cmd_daemon() -> Result<(), String> {
             }
         }
         out.flush().ok();
+    }
+    Ok(())
+}
+
+fn cmd_codegen_stats() -> Result<(), String> {
+    for (pack, kname) in [
+        ("libs/a0_color.a0lib", "color_hsv_to_rgb"),
+        ("libs/a0_shapes2d.a0lib", "shape2d_point_in_poly"),
+        ("libs/a0_shapes3d.a0lib", "shape3d_transform"),
+    ] {
+        let lp = LibPack::load_from_file(Path::new(pack))?;
+        let entry = lp
+            .entries
+            .iter()
+            .find(|e| e.name == kname)
+            .ok_or_else(|| format!("missing {kname} in {pack}"))?;
+        let applied = Expr::App(
+            Box::new(Expr::App(
+                Box::new(Expr::App(
+                    Box::new(entry.expr.clone()),
+                    Box::new(Expr::Lit(100)),
+                )),
+                Box::new(Expr::Lit(200)),
+            )),
+            Box::new(Expr::Lit(128)),
+        );
+        let opt = optimize(&applied);
+        let (bytes, spills) = jit_x64::jit_codegen_stats(&opt)?;
+        println!("CODEGEN_STATS kernel={kname} x64_bytes={bytes} spills={spills}");
     }
     Ok(())
 }
@@ -2127,7 +2216,8 @@ fn main() {
                 Err(e) => Err(e),
             }
         }
-        _ => Err("usage: a0c <check|vm|jit|test-golden|pipe|bench> ...".to_string()),
+        Some("codegen-stats") => cmd_codegen_stats(),
+        _ => Err("usage: a0c <check|vm|jit|test-golden|pipe|bench|codegen-stats> ...".to_string()),
     };
 
     if let Err(e) = res {

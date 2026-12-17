@@ -271,6 +271,16 @@ impl<'a> Parser<'a> {
                 let b = self.parse_expr()?;
                 Ok(Expr::Shr(Box::new(a), Box::new(b)))
             }
+            '/' => {
+                let a = self.parse_expr()?;
+                let b = self.parse_expr()?;
+                Ok(Expr::Div(Box::new(a), Box::new(b)))
+            }
+            ':' => {
+                let a = self.parse_expr()?;
+                let b = self.parse_expr()?;
+                Ok(Expr::Mod(Box::new(a), Box::new(b)))
+            }
             'C' => {
                 let x = self.parse_expr()?;
                 let lo = self.parse_expr()?;

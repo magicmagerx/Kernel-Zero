@@ -162,6 +162,16 @@ fn encode_expr_into(expr: &Expr, out: &mut Vec<u8>) {
             encode_expr_into(a, out);
             encode_expr_into(b, out);
         }
+        Expr::Div(a, b) => {
+            out.push(21);
+            encode_expr_into(a, out);
+            encode_expr_into(b, out);
+        }
+        Expr::Mod(a, b) => {
+            out.push(22);
+            encode_expr_into(a, out);
+            encode_expr_into(b, out);
+        }
         Expr::ArenaLoad(idx) => {
             out.push(17);
             encode_expr_into(idx, out);
@@ -289,6 +299,16 @@ fn decode_expr_at(bytes: &[u8], pos: &mut usize) -> Result<Expr, String> {
             let i = decode_expr_at(bytes, pos)?;
             let b = decode_expr_at(bytes, pos)?;
             Ok(Expr::WhileBounded(Box::new(n), Box::new(i), Box::new(b)))
+        }
+        21 => {
+            let a = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Div(Box::new(a), Box::new(b)))
+        }
+        22 => {
+            let a = decode_expr_at(bytes, pos)?;
+            let b = decode_expr_at(bytes, pos)?;
+            Ok(Expr::Mod(Box::new(a), Box::new(b)))
         }
         tag => Err(format!("invalid AST tag {tag}")),
     }

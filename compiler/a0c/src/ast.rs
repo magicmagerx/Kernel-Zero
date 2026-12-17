@@ -71,6 +71,8 @@ pub enum Expr {
     Band(Box<Expr>, Box<Expr>),
     Bor(Box<Expr>, Box<Expr>),
     Shr(Box<Expr>, Box<Expr>),
+    Div(Box<Expr>, Box<Expr>),
+    Mod(Box<Expr>, Box<Expr>),
     ArenaLoad(Box<Expr>),
     ArenaStore(Box<Expr>, Box<Expr>),
     ArenaDot(Box<Expr>, Box<Expr>, Box<Expr>),
@@ -99,6 +101,8 @@ impl Expr {
             Expr::Band(a, b) => format!("& {} {}", a.to_compact(), b.to_compact()),
             Expr::Bor(a, b) => format!("| {} {}", a.to_compact(), b.to_compact()),
             Expr::Shr(a, b) => format!("> {} {}", a.to_compact(), b.to_compact()),
+            Expr::Div(a, b) => format!("/ {} {}", a.to_compact(), b.to_compact()),
+            Expr::Mod(a, b) => format!(": {} {}", a.to_compact(), b.to_compact()),
             Expr::ArenaLoad(idx) => format!("{{ {}", idx.to_compact()),
             Expr::ArenaStore(idx, v) => format!("}} {} {}", idx.to_compact(), v.to_compact()),
             Expr::ArenaDot(n, wb, xb) => {
