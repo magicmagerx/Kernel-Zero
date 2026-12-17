@@ -49,16 +49,17 @@ cargo build --release --manifest-path compiler\a0c\Cargo.toml
 .\compiler\a0c\target\release\a0c.exe build-stdlib
 
 # Run any .a0 or .a0b file on x86-64 silicon
-.\compiler\a0c\target\release\a0.exe run path\to\app.a0
+.\compiler\a0c\target\release\a0.exe run examples\quant_risk.a0
 
 # Launch a 1280x720 TrueColor UI app (with optional capability flags)
-.\compiler\a0c\target\release\a0.exe run --ui --hd --allow-audio path\to\app.a0
+.\compiler\a0c\target\release\a0.exe run --ui --hd examples\visual_studio_3d.a0
+.\compiler\a0c\target\release\a0.exe run --ui --hd --allow-audio examples\cyber_pong_3d_game.a0
 
 # Headless UI test & PPM frame capture (CI-friendly)
-.\compiler\a0c\target\release\a0.exe run --ui --hd --ui-headless 60 --click-at 130,560 --ppm frame.ppm path\to\app.a0
+.\compiler\a0c\target\release\a0.exe run --ui --hd --ui-headless 60 --click-at 130,560 --ppm frame.ppm examples\visual_studio_3d.a0
 
 # Multi-core parallel silicon benchmark & standalone .exe emission
-.\compiler\a0c\target\release\a0.exe bench-par path\to\app.a0 --threads 16 --iters 1000000
-.\compiler\a0c\target\release\a0.exe build path\to\app.a0 -o app.a0b
-.\compiler\a0c\target\release\a0.exe emit-exe path\to\app.a0 -o app.exe
+.\compiler\a0c\target\release\a0.exe bench-par examples\quant_risk.a0 --threads 16 --iters 1000000
+.\compiler\a0c\target\release\a0.exe build examples\quant_risk.a0 -o quant_risk.a0b
+.\compiler\a0c\target\release\a0.exe emit-exe examples\quant_risk.a0 -o quant_risk.exe
 ```

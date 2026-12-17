@@ -9,7 +9,9 @@
 | Path | Contents |
 | :--- | :--- |
 | [`compiler/a0c/`](compiler/a0c/) | Zero-dependency Rust compiler (`a0c`), standalone runtime (`a0`), `A0B` codec, `.a0lib` packager, linear/DAG fusion, x86-64 (scalar + AVX2) & ARM64 (`aarch64`) JITs |
+| [`formal/`](formal/) | Lean `4.37.0` / Lake `5.0.0` formalization (13 theorems, zero `sorry`: `Syntax`, `Types`, `Semantics`, `Preservation`, `VM`, `Wire`, `Fusion`, `Correctness`, `SuperOps`, `Simd`, `Dag`, `ArenaSearch`, `Examples`) |
 | [`libs/`](libs/) | Content-addressed binary standard library (`45` `.a0lib` packs, `281` verified kernels + `std_agents.a0lib`) |
+| [`examples/`](examples/) | Ready-to-run demos: [`visual_studio_3d.a0`](examples/visual_studio_3d.a0) (HD TrueColor 3D + HUD), [`cyber_pong_3d_game.a0`](examples/cyber_pong_3d_game.a0) (3D game + audio), [`quant_risk.a0`](examples/quant_risk.a0) (CLI compute) |
 | [`sdk/`](sdk/) | Zero-dependency Python SDK ([`sdk/a0.py`](sdk/a0.py)) & host RPC router ([`sdk/host_tools.py`](sdk/host_tools.py)) |
 | [`specs/a0_ai_manual.md`](specs/a0_ai_manual.md) | Concise language, `A0-UI v2.8`, and terminal CLI manual |
 | [`specs/a0_stdlib_index.md`](specs/a0_stdlib_index.md) | Concise index of all `45` stdlib packs and `281` kernel symbols |
@@ -42,9 +44,15 @@ cargo build --release --manifest-path compiler\a0c\Cargo.toml
 .\compiler\a0c\target\release\a0c.exe test-golden
 .\compiler\a0c\target\release\a0c.exe test-arm64
 
-# 3. Run any .a0 or .a0b program on x86-64 silicon
-.\compiler\a0c\target\release\a0.exe run path\to\app.a0
-.\compiler\a0c\target\release\a0.exe run --ui --hd path\to\ui_app.a0
+# 3. Run the included demos on x86-64 silicon
+.\compiler\a0c\target\release\a0.exe run examples\quant_risk.a0
+.\compiler\a0c\target\release\a0.exe run --ui --hd examples\visual_studio_3d.a0
+.\compiler\a0c\target\release\a0.exe run --ui --hd --allow-audio examples\cyber_pong_3d_game.a0
+
+# 4. (Optional) Verify all 13 Lean 4 theorems (zero sorry)
+cd formal
+lake build
+cd ..
 ```
 
 See [`specs/a0_ai_manual.md`](specs/a0_ai_manual.md) for the full terminal CLI reference and [`specs/a0_stdlib_index.md`](specs/a0_stdlib_index.md) for all `45` packs (`281` kernels).
