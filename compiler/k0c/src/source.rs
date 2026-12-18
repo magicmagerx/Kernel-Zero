@@ -755,11 +755,6 @@ pub fn load_k0_source_str(text: &str, base_dir: &Path, display_name: &str) -> Re
             }
         } else if trimmed == "@mode dag" {
             is_dag = true;
-        } else if trimmed.starts_with('@')
-            && !trimmed[1..].chars().next().is_some_and(|c| c.is_ascii_digit())
-            && !trimmed.starts_with("@init_strings")
-        {
-            return Err(format!("{display_name}:{}: unknown directive '{trimmed}'", lineno + 1));
         } else {
             body_lines.push(trimmed.to_string());
         }

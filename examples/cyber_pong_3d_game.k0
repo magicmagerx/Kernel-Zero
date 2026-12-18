@@ -1,14 +1,14 @@
 // Kern0 Flagship Multi-Lib Game: CYBER-PONG 3D
 // Showcases: k0_gfx2d + k0_ui_pro + k0_physics3d + k0_physics2d + k0_audio + k0_strings + k0_io_ext
-use libs/ui_draw.k0lib
-use libs/k0_ui_kit.k0lib
-use libs/k0_gfx2d.k0lib
-use libs/k0_ui_pro.k0lib
-use libs/k0_strings.k0lib
-use libs/k0_io_ext.k0lib
-use libs/k0_audio.k0lib
-use libs/k0_physics2d.k0lib
-use libs/k0_physics3d.k0lib
+use ui_draw
+use k0_ui_kit
+use k0_gfx2d
+use k0_ui_pro
+use k0_strings
+use k0_io_ext
+use k0_audio
+use k0_physics2d
+use k0_physics3d
 
 str_def TITLE     @ 1000 = "K0 CYBER-PONG 3D";
 str_def BADGE     @ 1010 = "7 LIBS LIVE";
