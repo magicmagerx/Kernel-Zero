@@ -1740,9 +1740,16 @@ pub fn cmd_build_stdlib() -> Result<(), String> {
             name_to_hash.insert(k.name.to_string(), short.clone());
             cumulative_lib.entries.push(entry.clone());
 
+            let alias = short_alias(k.name);
+            let alias_cell = if alias.is_empty() {
+                "—".to_string()
+            } else {
+                format!("`{alias}`")
+            };
             rows.push_str(&format!(
-                "| `{}` | `{}` | `({:?}, {})` | {} | {} |\n",
+                "| `{}` | {} | `{}` | `({:?}, {})` | {} | {} |\n",
                 k.name,
+                alias_cell,
                 short,
                 callable_eff,
                 ty.to_compact(),
@@ -1777,8 +1784,8 @@ pub fn cmd_build_stdlib() -> Result<(), String> {
         ));
 
         pack_sections.push_str(&format!("## {} (`{}` B)\n\n", pack_def.title, file_size));
-        pack_sections.push_str("| Kernel | `%hash8` | `(Eff, Ty)` | `K0B` B | Semantics |\n");
-        pack_sections.push_str("| :--- | :--- | :--- | ---: | :--- |\n");
+        pack_sections.push_str("| Kernel | Alias | `%hash8` | `(Eff, Ty)` | `K0B` B | Semantics |\n");
+        pack_sections.push_str("| :--- | :--- | :--- | :--- | ---: | :--- |\n");
         pack_sections.push_str(&rows);
         pack_sections.push('\n');
     }
@@ -1808,10 +1815,96 @@ pub fn cmd_build_stdlib() -> Result<(), String> {
     Ok(())
 }
 
+pub fn short_alias(name: &str) -> &'static str {
+    match name {
+        // k0_color
+        "color_pack_rgb" => "rgb",
+        "color_hsv_to_rgb" => "hsv",
+        "color_lerp" => "lerp",
+        "color_spectrum_ramp" => "ramp",
+        "color_shade" => "shade",
+        "color_gradient_arena" => "grad_buf",
+        // k0_shapes2d
+        "shape2d_make_regular" => "ngon",
+        "shape2d_make_star" => "star",
+        "shape2d_transform" => "xform2d",
+        "shape2d_point_in_poly" => "in_poly",
+        "shape2d_draw_outline" => "poly_line",
+        "shape2d_draw_filled" => "poly_fill",
+        // k0_shapes3d
+        "shape3d_make_cube" => "cube",
+        "shape3d_make_pyramid" => "pyramid",
+        "shape3d_make_prism" => "prism",
+        "shape3d_transform" => "xform3d",
+        "shape3d_project_mesh" => "proj3d",
+        "shape3d_draw_mesh" => "draw3d",
+        // k0_hud
+        "hud_layout_grid" => "grid",
+        "hud_progress_bar" => "bar",
+        "hud_slider" => "slider",
+        "hud_spectrum_bars" => "spec_bars",
+        "hud_radial_gauge" => "gauge",
+        "hud_panel_grad" => "panel",
+        // k0_crypto
+        "ct_eq_arena" => "ct_eq",
+        "rotr32" => "rotr",
+        "sha256_block" => "sha256_blk",
+        "sha256_msg" => "sha256",
+        "hmac_sha256_short" => "hmac",
+        "chacha20_block" => "chacha20",
+        // k0_audio
+        "audio_osc_wave" => "osc",
+        "audio_adsr_env" => "adsr",
+        "audio_lpf_q8" => "lpf",
+        "audio_gen_buf" => "wave_buf",
+        "audio_dft16_bin" => "dft16",
+        "audio_spec16_peak" => "spec16",
+        "wave2d_dft4x4" => "dft2d",
+        // k0_physics2d / k0_physics3d
+        "phys2d_step_body" => "step2d",
+        "phys2d_aabb_hit" => "aabb2d",
+        "phys2d_circle_hit" => "circle2d",
+        "phys2d_ray_aabb" => "ray2d",
+        "phys3d_step_body" => "step3d",
+        "phys3d_sphere_hit" => "sphere3d",
+        "phys3d_cross_q8" => "cross3d",
+        "phys3d_project_2d" => "cam3d",
+        // k0_compress
+        "rle_compress_arena" => "rle_enc",
+        "rle_decompress_arena" => "rle_dec",
+        "lz_compress_arena" => "lz_enc",
+        "lz_decompress_arena" => "lz_dec",
+        "compress_verify_rt" => "lz_rt",
+        // k0_db
+        "db_insert_row" => "db_ins",
+        "db_find_by_id" => "db_find",
+        "db_filter_gt" => "db_gt",
+        "db_agg_col1" => "db_agg",
+        "db_sort_by_col1" => "db_sort",
+        "db_delete_by_id" => "db_del",
+        // k0_vision
+        "cv_blur3x3" => "blur",
+        "cv_sobel_edge" => "sobel",
+        "cv_threshold_bin" => "thresh",
+        "cv_corner_score" => "corner",
+        "cv_blob_bbox" => "blob",
+        "cv_template_sad4" => "sad4",
+        // k0_datetime
+        "dt_is_leap_year" => "leap",
+        "dt_day_of_week" => "dow",
+        "dt_from_epoch_s" => "epoch",
+        "dt_tz_apply" => "tz",
+        "dt_deadline_rem_ms" => "rem_ms",
+        "dt_format_iso8601" => "iso8601",
+        _ => "",
+    }
+}
+
 #[allow(dead_code)]
 pub struct CatalogEntry {
     pub pack: &'static str,
     pub name: &'static str,
+    pub alias: &'static str,
     pub eff: Eff,
     pub src: &'static str,
     pub semantics: &'static str,
@@ -1825,6 +1918,7 @@ pub fn stdlib_catalog() -> Vec<CatalogEntry> {
             out.push(CatalogEntry {
                 pack: pack.filename,
                 name: k.name,
+                alias: short_alias(k.name),
                 eff: k.expected_eff,
                 src: k.src,
                 semantics: k.semantics,

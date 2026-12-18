@@ -34,10 +34,12 @@
 - **Lock-Free Multi-Core Silicon Pool (`v2.1`):** `CPU_CORES` / `PAR_RUN <id> <threads> <total_calls> <arg>` (`rt.cpu_cores()`, `rt.par_run(...)`, `k0 bench-par <file.k0> --threads <N> --iters <K>`) executes `Pure`/`State` kernels across all CPU cores with isolated L1 scratchpads and arena clones (`Agent` I/O kernels rejected with `ERR par_requires_no_io`).
 - **`K0-UI v2` HD Graphics & Pro Widgets (`v2.2`, `--hd` 1280×720):** 64-slot TrueColor palette (`SET_PAL`), `RRECT`, `BORDER`, `CIRCLE`, `LINE`, `GRAD_V`, and `TEXT_ARENA` (95-glyph ASCII font) via `libs/k0_gfx2d.k0lib` & `libs/k0_ui_pro.k0lib` (`@ui_click_edge` bit 62, `@ui_pro_card`, `@ui_pro_button`, `@ui_pro_toggle`, `@ui_pro_badge`, `@ui_pro_tabs`).
 - **Capability-Gated Real External Calling (`v2.2`):** Opt-in `--allow-fs`, `--allow-net`, `--allow-clip` flags (`status=3` denied by default) for `libs/k0_io_ext.k0lib` (`@ext_file_write`, `@ext_file_read`, `@ext_http_get`, `@ext_clip_get`, `@ext_clip_set`, `@ext_sys_time_ms`) + `libs/k0_strings.k0lib` (`@str_write_u64`, `@json_find_num`).
-- **Surface Compiler Sugar, HTTPS/POST & Textbox Input (`v2.3`):**
-  - `str_def NAME @ <idx> = "TEXT";` + `@init_strings` + `NAME_IDX` / `NAME_LEN` constants.
-  - `let var = expr; body` lexical bindings with automatic De Bruijn index resolution & effect inference.
-  - Compile-time bit-packing macros: `pack_box`, `pack_box_c`, `pack_xy_c`, `pack_rc`, `pack_xy_arena`, `pack_text_cfg`.
+- **Surface Compiler Sugar (`v2.3`–`v3.2`):**
+  - `buf verts[256]` — zero-cost compile-time arena bump allocator binding `verts` to its base offset and `verts_len` to `256` (fails with `K0006` on overflow `> 1,048,576` words or duplicate name).
+  - `str_def NAME "TEXT";` (auto-placed in the same bump allocator) or legacy `str_def NAME @ <idx> = "TEXT";` + `@init_strings` + `NAME_IDX` / `NAME_LEN`.
+  - Shorthand & selective imports: `use k0_color`, `use k0_color::{hsv, lerp}`, `use k0_color::{color_hsv_to_rgb as hsv}` alongside `use libs/k0_color.k0lib`.
+  - Curated 1-token stdlib aliases (`@hsv`, `@lerp`, `@cube`, `@xform3d`, `@proj3d`, `@draw3d`, `@grid`, `@panel`, `@slider`, `@epoch`, `@sha256`, ...) — see `specs/k0_stdlib_index.md`.
+  - `let var = expr; body` lexical bindings + bit-packing macros (`pack_box`, `pack_box_c`, `pack_xy_c`, `pack_rc`, `pack_xy_arena`, `pack_text_cfg`).
   - Native `winhttp.dll` HTTPS (TLS) on `@ext_http_get` (`tool_id=12`) and JSON `@ext_http_post` (`tool_id=16`) under `--allow-net` (`status=3` denied without `--allow-net`).
   - Win32 `WM_CHAR` single-frame key queue (bits `52..59` of `~21`), `--type-text "<STR>"` in `--ui-headless`, and `@ui_pro_textbox` in `libs/k0_ui_pro.k0lib`.
 - **Constant-Time Crypto, Post-Quantum Lattice & Defensive Security (`v2.4`, 32 Packs / 203 Kernels):**

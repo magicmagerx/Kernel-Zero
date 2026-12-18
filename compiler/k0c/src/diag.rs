@@ -102,7 +102,7 @@ pub fn classify_error(src: &str, err: &str) -> Diagnostic {
         let name = rest.split('\'').next().unwrap_or("");
         let (line, col) = find_token_pos(src, &format!("@{name}"));
         let catalog = stdlib_catalog();
-        if let Some(exact) = catalog.iter().find(|e| e.name == name) {
+        if let Some(exact) = catalog.iter().find(|e| e.name == name || (!e.alias.is_empty() && e.alias == name)) {
             let use_line = format!("use {}", exact.pack);
             return Diagnostic {
                 code: "K0002",
@@ -119,9 +119,19 @@ pub fn classify_error(src: &str, err: &str) -> Diagnostic {
         let mut matches: Vec<(usize, &'static str, &'static str)> = catalog
             .iter()
             .filter_map(|e| {
-                let d = levenshtein(name, e.name);
+                let d_name = levenshtein(name, e.name);
+                let d_alias = if e.alias.is_empty() {
+                    usize::MAX
+                } else {
+                    levenshtein(name, e.alias)
+                };
+                let (d, best_sym) = if d_alias < d_name {
+                    (d_alias, e.alias)
+                } else {
+                    (d_name, e.name)
+                };
                 if d <= 3 {
-                    Some((d, e.name, e.pack))
+                    Some((d, best_sym, e.pack))
                 } else if name.len() >= 5 && e.name.starts_with(name) {
                     Some((4, e.name, e.pack))
                 } else if name.len() >= 6 && e.name.contains(name) {
@@ -228,7 +238,7 @@ pub fn classify_error(src: &str, err: &str) -> Diagnostic {
         };
     }
 
-    if err.contains("bounds") || err.contains("too large") || err.contains("overflow") || err.contains("limit") {
+    if err.contains("bounds") || err.contains("too large") || err.contains("overflow") || err.contains("limit") || err.contains("arena") || err.contains("duplicate buf") {
         return Diagnostic {
             code: "K0006",
             class: "limit",

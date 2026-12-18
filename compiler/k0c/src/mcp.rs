@@ -364,17 +364,22 @@ fn handle_tool_call(root: &Path, name: &str, args: &Json) -> Result<Json, String
                 .filter(|e| {
                     query.is_empty()
                         || e.name.to_ascii_lowercase().contains(&query)
+                        || (!e.alias.is_empty() && e.alias.to_ascii_lowercase().contains(&query))
                         || e.pack.to_ascii_lowercase().contains(&query)
                         || e.semantics.to_ascii_lowercase().contains(&query)
                 })
                 .take(limit)
                 .map(|e| {
-                    Json::obj(vec![
+                    let mut fields = vec![
                         ("name", Json::Str(format!("@{}", e.name))),
                         ("pack", Json::Str(e.pack.to_string())),
                         ("eff", Json::Str(format!("{:?}", e.eff))),
                         ("semantics", Json::Str(e.semantics.to_string())),
-                    ])
+                    ];
+                    if !e.alias.is_empty() {
+                        fields.push(("alias", Json::Str(format!("@{}", e.alias))));
+                    }
+                    Json::obj(fields)
                 })
                 .collect();
             Ok(ok_text_result(

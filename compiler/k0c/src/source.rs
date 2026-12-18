@@ -1,11 +1,13 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::ast::{Eff, Expr, Ty};
 use crate::libpack::LibPack;
 use crate::parser::parse_expr_with_lib;
+use crate::stdlib::short_alias;
 use crate::typecheck::typecheck;
+use crate::vm::ARENA_LEN;
 use crate::wire::{decode_k0b, encode_k0b};
 
 const K0BP_MAGIC: &[u8; 4] = b"K0BP";
@@ -577,13 +579,53 @@ pub fn load_k0_source(path: &Path) -> Result<K0Program, String> {
     load_k0_source_str(&text, base_dir, &path.display().to_string())
 }
 
+fn resolve_lib_arg(lib_arg: &str) -> String {
+    let t = lib_arg.trim();
+    if !t.contains('/') && !t.contains('\\') && !t.ends_with(".k0lib") {
+        format!("libs/{t}.k0lib")
+    } else {
+        t.to_string()
+    }
+}
+
+fn alloc_bump_span(size: usize, reserved: &mut Vec<(usize, usize)>, cursor: &mut usize) -> Result<usize, String> {
+    if size > ARENA_LEN {
+        return Err(format!("arena allocation overflow: {size} words exceeds {ARENA_LEN} limit"));
+    }
+    let mut pos = *cursor;
+    loop {
+        let end = pos.checked_add(size).ok_or_else(|| "arena allocation overflow".to_string())?;
+        if end > ARENA_LEN {
+            return Err(format!("arena allocation overflow: offset {pos} + {size} exceeds {ARENA_LEN} limit"));
+        }
+        let mut bumped = false;
+        for &(r_start, r_end) in reserved.iter() {
+            if pos < r_end && end > r_start {
+                pos = r_end;
+                bumped = true;
+                break;
+            }
+        }
+        if !bumped {
+            reserved.push((pos, end));
+            *cursor = end;
+            return Ok(pos);
+        }
+    }
+}
+
 pub fn load_k0_source_str(text: &str, base_dir: &Path, display_name: &str) -> Result<K0Program, String> {
     let mut lib = LibPack::default();
+    let mut aliases: HashMap<String, String> = HashMap::new();
     let mut init_mem: Vec<(usize, u64)> = Vec::new();
     let mut is_dag = false;
     let mut body_lines: Vec<String> = Vec::new();
     let mut consts: HashMap<String, u64> = HashMap::new();
     let mut str_stores: Vec<(usize, u64)> = Vec::new();
+    let mut reserved_spans: Vec<(usize, usize)> = Vec::new();
+    let mut auto_bufs: Vec<(String, usize)> = Vec::new();
+    let mut auto_strs: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut seen_bufs: HashSet<String> = HashSet::new();
 
     for (lineno, raw_line) in text.lines().enumerate() {
         let line_no_comment = strip_line_comment(raw_line);
@@ -592,10 +634,68 @@ pub fn load_k0_source_str(text: &str, base_dir: &Path, display_name: &str) -> Re
             continue;
         }
         if let Some(rest) = trimmed.strip_prefix("@lib ").or_else(|| trimmed.strip_prefix("use ")) {
-            let p = resolve_lib_path(base_dir, rest.trim());
-            let pack = LibPack::load_from_file(&p)
-                .map_err(|e| format!("{display_name}:{}: {e}", lineno + 1))?;
-            lib.entries.extend(pack.entries);
+            let spec = rest.trim().trim_end_matches(';').trim();
+            if let Some((pack_part, list_part)) = spec.split_once("::{") {
+                let items_str = list_part
+                    .strip_suffix('}')
+                    .ok_or_else(|| format!("{display_name}:{}: missing '}}' in selective use", lineno + 1))?;
+                let pack_file = resolve_lib_arg(pack_part);
+                let p = resolve_lib_path(base_dir, &pack_file);
+                let pack = LibPack::load_from_file(&p)
+                    .map_err(|e| format!("{display_name}:{}: {e}", lineno + 1))?;
+                for item in items_str.split(',') {
+                    let it = item.trim();
+                    if it.is_empty() {
+                        continue;
+                    }
+                    let (orig, local) = if let Some((a, b)) = it.split_once(" as ") {
+                        (a.trim(), b.trim())
+                    } else {
+                        (it, it)
+                    };
+                    let entry = pack
+                        .entries
+                        .iter()
+                        .find(|e| e.name == orig || short_alias(&e.name) == orig)
+                        .ok_or_else(|| format!("unknown kernel alias '@{orig}' (not in '{pack_file}')"))?;
+                    aliases.insert(local.to_string(), format!("%{:08x}", (entry.hash >> 32) as u32));
+                }
+                lib.entries.extend(pack.entries);
+            } else {
+                let pack_file = resolve_lib_arg(spec);
+                let p = resolve_lib_path(base_dir, &pack_file);
+                let pack = LibPack::load_from_file(&p)
+                    .map_err(|e| format!("{display_name}:{}: {e}", lineno + 1))?;
+                for e in &pack.entries {
+                    let h = format!("%{:08x}", (e.hash >> 32) as u32);
+                    aliases.insert(e.name.clone(), h.clone());
+                    let sa = short_alias(&e.name);
+                    if !sa.is_empty() {
+                        aliases.insert(sa.to_string(), h);
+                    }
+                }
+                lib.entries.extend(pack.entries);
+            }
+        } else if let Some(rest) = trimmed.strip_prefix("buf ") {
+            let no_semi = rest.trim().trim_end_matches(';').trim();
+            let (name_part, size_part) = no_semi
+                .split_once('[')
+                .ok_or_else(|| format!("{display_name}:{}: usage buf <name>[<size>]", lineno + 1))?;
+            let size_str = size_part
+                .strip_suffix(']')
+                .ok_or_else(|| format!("{display_name}:{}: missing ']' in buf", lineno + 1))?;
+            let name = name_part.trim();
+            if name.is_empty() {
+                return Err(format!("{display_name}:{}: empty buf name", lineno + 1));
+            }
+            if !seen_bufs.insert(name.to_string()) {
+                return Err(format!("duplicate buf '{name}'"));
+            }
+            let size = size_str
+                .trim()
+                .parse::<usize>()
+                .map_err(|e| format!("{display_name}:{}: invalid buf size: {e}", lineno + 1))?;
+            auto_bufs.push((name.to_string(), size));
         } else if let Some(rest) = trimmed.strip_prefix("@mem ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             if parts.len() != 2 {
@@ -610,22 +710,49 @@ pub fn load_k0_source_str(text: &str, base_dir: &Path, display_name: &str) -> Re
             init_mem.push((slot, val));
         } else if let Some(rest) = trimmed.strip_prefix("str_def ") {
             let no_semi = rest.trim_end_matches(';').trim();
-            let (lhs, rhs) = no_semi
-                .split_once('=')
-                .ok_or_else(|| format!("{display_name}:{}: usage str_def NAME @ <idx> = \"TEXT\";", lineno + 1))?;
-            let (name_part, idx_part) = lhs
-                .split_once('@')
-                .ok_or_else(|| format!("{display_name}:{}: missing '@' in str_def", lineno + 1))?;
-            let name = name_part.trim();
-            let arena_idx = idx_part
-                .trim()
-                .parse::<usize>()
-                .map_err(|e| format!("{display_name}:{}: invalid arena index: {e}", lineno + 1))?;
-            let bytes = parse_escaped_string(rhs)
-                .map_err(|e| format!("{display_name}:{}: {e}", lineno + 1))?;
-            consts.insert(format!("{name}_IDX"), arena_idx as u64);
-            consts.insert(format!("{name}_LEN"), bytes.len() as u64);
-            str_stores.extend(pack_cstr_words(arena_idx, &bytes));
+            if let Some((lhs, rhs)) = no_semi.split_once('=') {
+                let bytes = parse_escaped_string(rhs)
+                    .map_err(|e| format!("{display_name}:{}: {e}", lineno + 1))?;
+                if let Some((name_part, idx_part)) = lhs.split_once('@') {
+                    let name = name_part.trim();
+                    let arena_idx = idx_part
+                        .trim()
+                        .parse::<usize>()
+                        .map_err(|e| format!("{display_name}:{}: invalid arena index: {e}", lineno + 1))?;
+                    let words = pack_cstr_words(arena_idx, &bytes);
+                    reserved_spans.push((arena_idx, arena_idx + words.len()));
+                    consts.insert(format!("{name}_IDX"), arena_idx as u64);
+                    consts.insert(format!("{name}_LEN"), bytes.len() as u64);
+                    str_stores.extend(words);
+                } else {
+                    let name = lhs.trim();
+                    auto_strs.push((name.to_string(), bytes));
+                }
+            } else {
+                // Support `str_def NAME "TEXT"` and `str_def NAME <idx> "TEXT"`
+                let q_pos = no_semi
+                    .find('"')
+                    .ok_or_else(|| format!("{display_name}:{}: missing string literal in str_def", lineno + 1))?;
+                let head = no_semi[..q_pos].trim();
+                let rhs = &no_semi[q_pos..];
+                let bytes = parse_escaped_string(rhs)
+                    .map_err(|e| format!("{display_name}:{}: {e}", lineno + 1))?;
+                let hparts: Vec<&str> = head.split_whitespace().collect();
+                match hparts.as_slice() {
+                    [name] => auto_strs.push(((*name).to_string(), bytes)),
+                    [name, idx_s] => {
+                        let arena_idx = idx_s
+                            .parse::<usize>()
+                            .map_err(|e| format!("{display_name}:{}: invalid arena index: {e}", lineno + 1))?;
+                        let words = pack_cstr_words(arena_idx, &bytes);
+                        reserved_spans.push((arena_idx, arena_idx + words.len()));
+                        consts.insert(format!("{name}_IDX"), arena_idx as u64);
+                        consts.insert(format!("{name}_LEN"), bytes.len() as u64);
+                        str_stores.extend(words);
+                    }
+                    _ => return Err(format!("{display_name}:{}: invalid str_def syntax", lineno + 1)),
+                }
+            }
         } else if trimmed == "@mode dag" {
             is_dag = true;
         } else if trimmed.starts_with('@')
@@ -638,13 +765,25 @@ pub fn load_k0_source_str(text: &str, base_dir: &Path, display_name: &str) -> Re
         }
     }
 
+    let mut arena_cursor = 0usize;
+    for (name, size) in auto_bufs {
+        let off = alloc_bump_span(size, &mut reserved_spans, &mut arena_cursor)?;
+        consts.insert(name.clone(), off as u64);
+        consts.insert(format!("{name}_len"), size as u64);
+    }
+    for (name, bytes) in auto_strs {
+        let words_needed = 1 + bytes.len().div_ceil(8);
+        let off = alloc_bump_span(words_needed, &mut reserved_spans, &mut arena_cursor)?;
+        let words = pack_cstr_words(off, &bytes);
+        consts.insert(format!("{name}_IDX"), off as u64);
+        consts.insert(format!("{name}_LEN"), bytes.len() as u64);
+        consts.entry(name).or_insert(off as u64);
+        str_stores.extend(words);
+    }
+
     let raw_body = body_lines.join(" ");
     if raw_body.trim().is_empty() {
         return Err(format!("{display_name}: empty program body"));
-    }
-    let mut aliases: HashMap<String, String> = HashMap::new();
-    for e in &lib.entries {
-        aliases.insert(e.name.clone(), format!("%{:08x}", (e.hash >> 32) as u32));
     }
     aliases.insert("init_strings".to_string(), build_init_strings_expr(&str_stores));
     let aliased = expand_named_aliases(&raw_body, &aliases)?;
