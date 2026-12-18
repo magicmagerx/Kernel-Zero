@@ -16,4 +16,5 @@ import Formal.ArenaSearch
 import Formal.DivModOpt
 import Formal.RegAllocMem2Reg
 import Formal.LoopUnrollFusion
+import Formal.LinearScanSoundness
 import Formal.Examples

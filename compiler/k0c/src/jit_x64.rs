@@ -202,7 +202,7 @@ fn is_cmov_leaf(e: &Expr) -> bool {
     matches!(e, Expr::Lit(_) | Expr::Var(_))
 }
 
-fn magic_u64(d: u64) -> Option<(u64, bool, u32)> {
+pub(crate) fn magic_u64(d: u64) -> Option<(u64, bool, u32)> {
     let two64: u128 = 1u128 << 64;
     let d128 = d as u128;
     let nc = two64 - 1 - (two64 % d128);
@@ -498,6 +498,34 @@ impl X64Asm {
             spill_ops: 0,
             rsp_adjust: 0,
         }
+    }
+
+    pub(crate) fn emit_dot_pub(&mut self, count: u64, w_base: u64, x_base: u64) {
+        if self.enable_avx2 && self.mem_offset == 0 && count >= 4 && w_base + count <= 256 && x_base + count <= 256 {
+            self.emit_dot_avx2(count, w_base, x_base);
+        } else {
+            self.emit_dot_scalar(count, w_base, x_base);
+        }
+    }
+
+    pub(crate) fn emit_arena_dot_regs_pub(&mut self) {
+        // Inputs: rcx = count, r9 = wb, r10 = xb, r13 = arena base. Output: rax.
+        self.buf.extend_from_slice(&[0x41, 0x81, 0xE1, 0xFF, 0xFF, 0x0F, 0x00]); // and r9d, 0xFFFFF
+        self.buf.extend_from_slice(&[0x41, 0x81, 0xE2, 0xFF, 0xFF, 0x0F, 0x00]); // and r10d, 0xFFFFF
+        self.buf.extend_from_slice(&[0x31, 0xC0]); // xor eax, eax
+        let shead = self.buf.len();
+        self.buf.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+        let sdone = self.emit_jcc_placeholder(0x84); // jz sdone
+        self.buf.extend_from_slice(&[0x4F, 0x8B, 0x44, 0xCD, 0x00]); // mov r8, [r13 + r9*8 + 0]
+        self.buf.extend_from_slice(&[0x4F, 0x0F, 0xAF, 0x44, 0xD5, 0x00]); // imul r8, [r13 + r10*8 + 0]
+        self.buf.extend_from_slice(&[0x4C, 0x01, 0xC0]); // add rax, r8
+        self.buf.extend_from_slice(&[0x49, 0xFF, 0xC1]); // inc r9
+        self.buf.extend_from_slice(&[0x41, 0x81, 0xE1, 0xFF, 0xFF, 0x0F, 0x00]);
+        self.buf.extend_from_slice(&[0x49, 0xFF, 0xC2]); // inc r10
+        self.buf.extend_from_slice(&[0x41, 0x81, 0xE2, 0xFF, 0xFF, 0x0F, 0x00]);
+        self.buf.extend_from_slice(&[0x48, 0xFF, 0xC9]); // dec rcx
+        self.emit_jmp_to(shead);
+        self.patch_rel32(sdone);
     }
 
     fn emit_vmovdqu_r15_disp(&mut self, reg: u8, disp: u32) {
@@ -2017,6 +2045,11 @@ impl X64Asm {
 }
 
 pub fn compile_to_bytes(expr: &Expr) -> Result<Vec<u8>, String> {
+    crate::jit_x64_ssa::compile_to_bytes_ssa(expr)
+}
+
+#[allow(dead_code)]
+pub fn compile_to_bytes_tree(expr: &Expr) -> Result<Vec<u8>, String> {
     compile_to_bytes_impl(expr, std::arch::is_x86_feature_detected!("avx2")).map(|(b, _)| b)
 }
 

@@ -1,0 +1,16 @@
+// Standalone External Host Tool Caller (zero Python, native Rust Host Runtime)
+@lib libs/sys_io.k0lib
+
+// 1. Ping native Rust host (%b7c48221)
+// 2. KV Put(key=42, val=1337) on !10 / ~11
+// 3. KV Get(key=42) on !10 / ~11 -> 1337
+// 4. Log Metric(1337) on !10 / ~11 -> !12 1337
+$\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2
+  !12 & a #1099511627775
+  ~11
+  !10 | #844424930131968 & a #1099511627775
+  ~11
+  !10 #562949953421354
+  ~11
+  !10 #564050169693497
+  %b7c48221

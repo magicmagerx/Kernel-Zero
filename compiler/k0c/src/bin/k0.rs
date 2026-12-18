@@ -6,7 +6,9 @@ use k0c::dag::compile_dag_to_bytes;
 use k0c::diag::{check_file, explain_code, fix_file};
 use k0c::host_rt::{native_emit, native_recv, HostCapabilities, NativeHostRt};
 use k0c::jit_arm64::compile_to_arm64_bytes;
-use k0c::jit_x64::{compile_batch_x64, compile_to_bytes, HostVTable, JitBuffer};
+use k0c::jit_x64::{
+    compile_batch_x64, compile_to_bytes, compile_to_bytes_tree, HostVTable, JitBuffer,
+};
 use k0c::libpack::fnv1a64;
 use k0c::mcp::run_mcp_server;
 use k0c::opt::optimize;
@@ -93,7 +95,13 @@ fn cmd_disasm(file: &str, arch: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_run(file: &str, arg0: u64, iters: u64, caps: HostCapabilities) -> Result<(), String> {
+fn cmd_run(
+    file: &str,
+    arg0: u64,
+    iters: u64,
+    caps: HostCapabilities,
+    use_tree_backend: bool,
+) -> Result<(), String> {
     let prog = load_any_program(Path::new(file))?;
     let t_c0 = Instant::now();
     let (jit_bytes, n_slices) = if prog.is_dag {
@@ -101,7 +109,12 @@ fn cmd_run(file: &str, arg0: u64, iters: u64, caps: HostCapabilities) -> Result<
         (compile_dag_to_bytes(&opt_nodes)?, prog.nodes.len())
     } else {
         let opt = optimize(&prog.nodes[0]);
-        (compile_to_bytes(&opt)?, 1)
+        let bytes = if use_tree_backend {
+            compile_to_bytes_tree(&opt)?
+        } else {
+            compile_to_bytes(&opt)?
+        };
+        (bytes, 1)
     };
     let buf = JitBuffer::from_bytes(&jit_bytes)?;
     let compile_us = t_c0.elapsed().as_nanos() as f64 / 1000.0;
@@ -307,6 +320,7 @@ fn main() {
             let mut file: Option<String> = None;
             let mut arg0 = 0u64;
             let mut iters = 1u64;
+            let mut use_tree_backend = false;
 
             let mut i = 2usize;
             while i < args.len() {
@@ -390,6 +404,29 @@ fn main() {
                         }
                         i += 2;
                     }
+                    "--backend=ssa" => {
+                        use_tree_backend = false;
+                        i += 1;
+                    }
+                    "--backend=tree" => {
+                        use_tree_backend = true;
+                        i += 1;
+                    }
+                    "--backend" => {
+                        let Some(b) = args.get(i + 1) else {
+                            eprintln!("error: --backend requires ssa|tree");
+                            std::process::exit(1);
+                        };
+                        match b.as_str() {
+                            "ssa" => use_tree_backend = false,
+                            "tree" => use_tree_backend = true,
+                            other => {
+                                eprintln!("error: unknown --backend '{other}' (expected ssa|tree)");
+                                std::process::exit(1);
+                            }
+                        }
+                        i += 2;
+                    }
                     other => {
                         if file.is_none() {
                             file = Some(other.to_string());
@@ -409,7 +446,11 @@ fn main() {
                             return Err("UI mode currently expects a single-agent .k0 program".to_string());
                         }
                         let opt = optimize(&prog.nodes[0]);
-                        let jit_bytes = compile_to_bytes(&opt)?;
+                        let jit_bytes = if use_tree_backend {
+                            compile_to_bytes_tree(&opt)?
+                        } else {
+                            compile_to_bytes(&opt)?
+                        };
                         let buf = JitBuffer::from_bytes(&jit_bytes)?;
                         if let Some(frames) = headless_frames {
                             run_ui_headless(
@@ -427,7 +468,7 @@ fn main() {
                         }
                     })
                 }
-                Some(f) => cmd_run(&f, arg0, iters, caps),
+                Some(f) => cmd_run(&f, arg0, iters, caps, use_tree_backend),
             }
         }
         Some("bench-par") => {

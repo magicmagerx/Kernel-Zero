@@ -1,4 +1,4 @@
-# Kern0 (`K0 v3.3`) — `K0-Dense`, `K0-UI` TrueColor & Terminal CLI Manual
+# Kern0 (`K0 v3.4`) — `K0-Dense`, `K0-UI` TrueColor & Terminal CLI Manual
 
 **Target:** Maximum LLM token density compiling straight to x86-64 silicon via `k0c`.
 

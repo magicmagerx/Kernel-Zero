@@ -1,0 +1,20 @@
+// Standalone 5-Node Fused Sentinel Triage DAG (zero Python)
+@lib libs/agents.k0lib
+@lib libs/ai_protocol.k0lib
+@lib libs/ai_control.k0lib
+@lib libs/dsp_state.k0lib
+
+// Initialize Node 1 (UrgentBudgetGate) budget mem[0] = 500000
+@mem 256 500000
+@mode dag
+
+// Node 0: framed_router (~0 -> !2 urgent if prio>5 else !1 normal)
+%2528d769 ;;
+// Node 1: UrgentBudgetGate (~2 -> unpack_payload40 -> budget_guard -> !3)
+$\N2 !3 ? $ %c1766849 #1 #0 a $ %6f8d943a ~2 ;;
+// Node 2: NormalEmaHysteresis (~1 -> unpack_payload40 -> ema_shift2 -> !3)
+$\N2 !3 $ %b1214586 $ %6f8d943a a ~1 ;;
+// Node 3: UrgentAuditTap (broadcast fan-out on ~2 -> mem[0] += 1)
+$\N2 A#0#1 ~2 ;;
+// Node 4: GatewaySink (fan-in on ~3 -> mem[0] += val -> !4)
+$\N2 !4 A#0 a ~3

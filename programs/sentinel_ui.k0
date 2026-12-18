@@ -1,0 +1,17 @@
+// Pure K0-UI Interactive 60 FPS Dashboard (zero Python, zero HTML)
+@lib libs/ui_draw.k0lib
+
+// Bind frame input ~21 as `b` (`@1`) and hit_flag (0/1) as `a` (`@0`)
+$\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2
+  !20 $ $ %c5e00abe #68255926 [#0
+  !20 $ $ %c5e00abe #100827172 $ %c3fbd3af @6
+  !20 $ $ %2b61b06e #10485800 + #245960 * ? @4 #2 #3 #16777216
+  !20 $ $ %ba0488cb #4718632 + #33554992 * C & $ %c3fbd3af @4 #127 #0 #100 #4096
+  !20 $ $ %2b61b06e #1310744 #17187408
+  !20 $ %26241478 #0
+  ? a #0 A#0#1
+  ? & $ %766d4dbc a #1 #0
+    ? + - #40 $ %06c53560 a - $ %06c53560 a #240
+      ? + - #160 $ %8a153bae a - $ %8a153bae a #220 #1 #0
+      #0
+~21

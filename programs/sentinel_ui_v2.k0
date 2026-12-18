@@ -1,0 +1,12 @@
+// Sentinel UI v2 — Declarative K0-UI Kit + @alias Sugar (zero Python, zero HTML)
+use libs/ui_draw.k0lib
+use libs/k0_ui_kit.k0lib
+
+$\N2 $\N2 $\N2 $\N2 $\N2 $\N2
+  !20 $ $ @ui_num #68255926 [#0
+  ? a #0 A#0#1
+  $ $ @ui_button d #216739858591907880
+  $ $ @ui_gauge #105786312097832 | & $ @ui_tick c #127 * $ @ui_tick c #65536
+  $ $ @ui_card #6881879867416 #3329
+  !20 $ @ui_clear #0
+~21

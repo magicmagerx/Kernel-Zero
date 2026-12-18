@@ -1,0 +1,18 @@
+// Neural Sentinel UI — Pure K0-Torch + K0-UI-Kit 60 FPS Dashboard
+use libs/ui_draw.k0lib
+use libs/k0_ui_kit.k0lib
+use libs/k0_torch.k0lib
+
+$\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2
+  !20 $ $ @ui_num #68583676 [#110
+  ? a #0 $\N2 A#110#1 $ @sgd_step4 #2
+  $ $ @ui_button @8 #216739583714083176
+  $ $ @ui_gauge #105760542294056 | C [#72 #0 #100 * [#72 #65536
+  $ $ @ui_sparkline8 #34209832 #96
+  ] + #96 & $ @ui_tick @5 #7 + #20 + * a #20 & $ @ui_tick @5 #15
+  $ @mlp_2layer4 #0
+  $\N2 ]#17 + #64 & $ @ui_tick d #31 ]#16 + #48 & $ @ui_tick d #31
+  $ $ @ui_card #22550188982288 #3329
+  !20 $ @ui_clear #0
+  ? $ @ui_tick a $\N2 $\N2 $\N2 $\N2 #1 ]#48#3 ]#49#2 ]#0#2 ]#1#3 #0
+~21

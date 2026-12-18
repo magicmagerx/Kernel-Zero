@@ -1,0 +1,81 @@
+// Kern0 v2.3: Kern0 API Client (Surface Sugar + HTTPS/POST + Textbox)
+use libs/ui_draw.k0lib
+use libs/k0_ui_kit.k0lib
+use libs/k0_gfx2d.k0lib
+use libs/k0_ui_pro.k0lib
+use libs/k0_strings.k0lib
+use libs/k0_io_ext.k0lib
+
+str_def TITLE      @ 1000 = "AGENT-ZERO API CLIENT";
+str_def BADGE_VER  @ 1010 = "V2.3 NET";
+str_def HDR_REQ    @ 1020 = "REQUEST";
+str_def HDR_RESP   @ 1030 = "RESPONSE";
+str_def LBL_URL    @ 1040 = "ENDPOINT URL";
+str_def URL        @ 1050 = "http://127.0.0.1:18080/echo";
+str_def LBL_PROMPT @ 1060 = "PAYLOAD PROMPT (TYPE & ENTER)";
+str_def BTN_SEND   @ 1070 = "SEND POST";
+str_def ST_READY   @ 1080 = "READY";
+str_def ST_OK      @ 1090 = "HTTP 200";
+str_def ST_DENIED  @ 1100 = "DENIED";
+str_def ST_ERR     @ 1110 = "NET ERR";
+str_def LBL_STATUS @ 1120 = "STATUS:";
+str_def LBL_BYTES  @ 1130 = "BYTES:";
+str_def LBL_BODY   @ 1140 = "RESPONSE BODY";
+str_def PROMPT_BUF @ 1200 = "";
+str_def RESP_BUF   @ 1300 = "(no response yet)";
+str_def CODE_TXT   @ 1400 = "0";
+str_def BYTES_TXT  @ 1410 = "0";
+
+let frame_init = ? [ #100 $\N1 $\N1 $\N1 $\N1 ] #100 #1 ] #103 #1 ] #251 #256 ] #241 + PROMPT_BUF_IDX + * #102 #1048576 + * #103 #268435456 * #56 #68719476736 @init_strings #0;
+let in_w = ~21;
+let tick_upd = ] #101 + [ #101 #1;
+
+// Clear screen + Header bar
+let d_bg = !20 $$@gfx_rrect pack_box(0, 0, 1280, 720) pack_rc(0, 15);
+let d_hdr = !20 $$@gfx_grad_v pack_box(0, 0, 1280, 76) #974;
+let d_title = !20 $$@gfx_text pack_xy_arena(32, 24, TITLE_IDX) pack_text_cfg(TITLE_LEN, 2, 28);
+let d_ver = $$@ui_pro_badge pack_box(1080, 22, 164, 21) + BADGE_VER_IDX * BADGE_VER_LEN #1048576;
+
+// Left Card: REQUEST
+let d_c1 = $$@ui_pro_card pack_box(32, 100, 592, 588) + HDR_REQ_IDX * HDR_REQ_LEN #1048576;
+let d_lu = !20 $$@gfx_text pack_xy_arena(60, 160, LBL_URL_IDX) pack_text_cfg(LBL_URL_LEN, 1, 27);
+let d_ubg = !20 $$@gfx_rrect pack_box(60, 188, 536, 44) pack_rc(8, 16);
+let d_utxt = !20 $$@gfx_text pack_xy_arena(74, 203, URL_IDX) pack_text_cfg(URL_LEN, 1, 23);
+let d_lp = !20 $$@gfx_text pack_xy_arena(60, 260, LBL_PROMPT_IDX) pack_text_cfg(LBL_PROMPT_LEN, 1, 27);
+
+// Interactive Textbox + SEND POST Button
+let enter_hit = $$@ui_pro_textbox in_w pack_box(60, 290, 536, 52);
+let cfg_btn = ] #240 + BTN_SEND_IDX + * BTN_SEND_LEN #1048576 + * #21 #67108864 * #22 #4294967296;
+let btn_hit = $$@ui_pro_button in_w pack_box(60, 376, 220, 48);
+
+// Fire HTTP POST when button clicked or Enter pressed
+let do_post = ? | btn_hit enter_hit
+  #0
+  $\N2
+    let st = & > @0 #56 #255;
+    let rlen = & @1 #4095;
+    ? st
+      $\N1 $\N1 $\N1 $\N1 $\N1 ] #0 [ #252 ] #106 [ #252 ] #105 rlen $@str_write_u64 + [ #252 * CODE_TXT_IDX #4294967296 $@str_write_u64 + rlen * BYTES_TXT_IDX #4294967296 ] #104 #1
+      ? = st #3
+        $\N1 ] #0 #2 ] #104 #3
+        $\N1 ] #0 #3 ] #104 #2
+  $@ext_http_post + URL_IDX + * PROMPT_BUF_IDX #65536 * RESP_BUF_IDX #4294967296;
+
+// Right Card: RESPONSE
+let d_c2 = $$@ui_pro_card pack_box(656, 100, 592, 588) + HDR_RESP_IDX * HDR_RESP_LEN #1048576;
+let st_val = [ #104;
+let d_sbadge = ? st_val
+  $$@ui_pro_badge pack_box(684, 160, 170, 19) + ST_READY_IDX * ST_READY_LEN #1048576
+  ? - st_val #1
+    $$@ui_pro_badge pack_box(684, 160, 170, 24) + ST_OK_IDX * ST_OK_LEN #1048576
+    ? - st_val #2
+      $$@ui_pro_badge pack_box(684, 160, 170, 25) + ST_DENIED_IDX * ST_DENIED_LEN #1048576
+      $$@ui_pro_badge pack_box(684, 160, 170, 26) + ST_ERR_IDX * ST_ERR_LEN #1048576;
+let d_ls = !20 $$@gfx_text pack_xy_arena(684, 218, LBL_STATUS_IDX) pack_text_cfg(LBL_STATUS_LEN, 1, 27);
+let d_sc = !20 $$@gfx_text pack_xy_arena(752, 218, CODE_TXT_IDX) pack_text_cfg(4, 1, 28);
+let d_lb = !20 $$@gfx_text pack_xy_arena(880, 218, LBL_BYTES_IDX) pack_text_cfg(LBL_BYTES_LEN, 1, 27);
+let d_sb = !20 $$@gfx_text pack_xy_arena(940, 218, BYTES_TXT_IDX) pack_text_cfg(6, 1, 28);
+let d_lbd = !20 $$@gfx_text pack_xy_arena(684, 266, LBL_BODY_IDX) pack_text_cfg(LBL_BODY_LEN, 1, 27);
+let d_rbg = !20 $$@gfx_rrect pack_box(684, 294, 536, 240) pack_rc(8, 16);
+let d_rtxt = !20 $$@gfx_text pack_xy_arena(700, 314, RESP_BUF_IDX) pack_text_cfg(56, 1, 24);
+[ #0

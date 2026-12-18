@@ -1,0 +1,81 @@
+// Kern0 v2.5: Blue-Team Security Guard (1280x720 HD + Live Entropy/Path/SQLi/Secret/SHA-256)
+use libs/ui_draw.k0lib
+use libs/k0_ui_kit.k0lib
+use libs/k0_gfx2d.k0lib
+use libs/k0_ui_pro.k0lib
+use libs/k0_strings.k0lib
+use libs/k0_crypto.k0lib
+use libs/k0_sec_defense.k0lib
+use libs/k0_config_audit.k0lib
+
+str_def TITLE       @ 1000 = "AGENT-ZERO SECURITY GUARD";
+str_def BADGE_VER   @ 1010 = "V2.5 BLUE";
+str_def HDR_IN      @ 1020 = "INSPECT INPUT / SECRET / PATH";
+str_def HDR_DEF     @ 1030 = "DEFENSIVE AUDITS";
+str_def HDR_CRY     @ 1040 = "CRYPTOGRAPHIC INTEGRITY";
+str_def LBL_ENT     @ 1050 = "ENTROPY:";
+str_def LBL_SHA     @ 1060 = "SHA256[0]:";
+str_def LBL_RISK    @ 1070 = "RISK SCORE:";
+str_def B_PSAFE     @ 1080 = "PATH SAFE";
+str_def B_PUNSAFE   @ 1090 = "PATH UNSAFE";
+str_def B_SQLOK     @ 1100 = "SQLI CLEAN";
+str_def B_SQLBAD    @ 1110 = "SQLI FLAG";
+str_def B_SECOK     @ 1120 = "NO SECRETS";
+str_def B_SECBAD    @ 1130 = "SECRET LEAK";
+str_def INPUT_BUF   @ 1200 = "";
+str_def SHA_OUT     @ 1300 = "";
+str_def ENT_TXT     @ 1400 = "0";
+str_def SHA_TXT     @ 1410 = "0";
+str_def RISK_TXT    @ 1420 = "0";
+
+let frame_init = ? [ #100 $\N1 $\N1 $\N1 ] #100 #1 ] #103 #1 ] #241 + INPUT_BUF_IDX + * #102 #1048576 + * #103 #268435456 * #55 #68719476736 @init_strings #0;
+let in_w = ~21;
+let tick_upd = ] #101 + [ #101 #1;
+
+let d_bg = !20 $$@gfx_rrect pack_box(0, 0, 1280, 720) pack_rc(0, 15);
+let d_hdr = !20 $$@gfx_grad_v pack_box(0, 0, 1280, 76) #974;
+let d_title = !20 $$@gfx_text pack_xy_arena(32, 24, TITLE_IDX) pack_text_cfg(TITLE_LEN, 2, 28);
+let d_ver = $$@ui_pro_badge pack_box(1080, 22, 164, 21) + BADGE_VER_IDX * BADGE_VER_LEN #1048576;
+
+// Top Input Card
+let d_c0 = $$@ui_pro_card pack_box(32, 96, 1216, 152) + HDR_IN_IDX * HDR_IN_LEN #1048576;
+let enter_hit = $$@ui_pro_textbox in_w pack_box(56, 156, 1168, 56);
+
+// Run live defensive & crypto audits on typed input
+let ilen = [ #102;
+let iarg = + INPUT_BUF_IDX * ilen #1048576;
+let ent = $@sec_entropy_score INPUT_BUF_IDX;
+let psafe = $@sec_path_safe INPUT_BUF_IDX;
+let sqli = $@sec_sqli_scan INPUT_BUF_IDX;
+let sleak = $@audit_secret_prefix iarg;
+let risk = $@audit_cfg_risk_score iarg;
+let sha0 = $@sha256_msg + INPUT_BUF_IDX + * ilen #1048576 * SHA_OUT_IDX #4294967296;
+let save_r = ] #0 risk;
+let w_ent = $@str_write_u64 + ent * ENT_TXT_IDX #4294967296;
+let w_sha = $@str_write_u64 + sha0 * SHA_TXT_IDX #4294967296;
+let w_rsk = $@str_write_u64 + risk * RISK_TXT_IDX #4294967296;
+
+// Left Card: DEFENSIVE AUDITS
+let d_c1 = $$@ui_pro_card pack_box(32, 268, 596, 420) + HDR_DEF_IDX * HDR_DEF_LEN #1048576;
+let d_le = !20 $$@gfx_text pack_xy_arena(60, 336, LBL_ENT_IDX) pack_text_cfg(LBL_ENT_LEN, 1, 27);
+let d_ev = !20 $$@gfx_text pack_xy_arena(150, 336, ENT_TXT_IDX) pack_text_cfg(4, 1, 28);
+let d_ebg = !20 $$@gfx_rrect pack_box(60, 368, 320, 20) pack_rc(6, 16);
+let d_ebar = !20 $$@gfx_rrect + pack_box(60, 368, 0, 20) * + * ent #3 #10 #16777216 pack_rc(6, 23);
+
+let d_bp = ? psafe
+  $$@ui_pro_badge pack_box(60, 420, 180, 26) + B_PUNSAFE_IDX * B_PUNSAFE_LEN #1048576
+  $$@ui_pro_badge pack_box(60, 420, 180, 24) + B_PSAFE_IDX * B_PSAFE_LEN #1048576;
+let d_bs = ? sqli
+  $$@ui_pro_badge pack_box(60, 476, 180, 24) + B_SQLOK_IDX * B_SQLOK_LEN #1048576
+  $$@ui_pro_badge pack_box(60, 476, 180, 26) + B_SQLBAD_IDX * B_SQLBAD_LEN #1048576;
+let d_bk = ? sleak
+  $$@ui_pro_badge pack_box(60, 532, 180, 24) + B_SECOK_IDX * B_SECOK_LEN #1048576
+  $$@ui_pro_badge pack_box(60, 532, 180, 26) + B_SECBAD_IDX * B_SECBAD_LEN #1048576;
+
+// Right Card: CRYPTOGRAPHIC INTEGRITY
+let d_c2 = $$@ui_pro_card pack_box(652, 268, 596, 420) + HDR_CRY_IDX * HDR_CRY_LEN #1048576;
+let d_ls = !20 $$@gfx_text pack_xy_arena(680, 336, LBL_SHA_IDX) pack_text_cfg(LBL_SHA_LEN, 1, 27);
+let d_sv = !20 $$@gfx_text pack_xy_arena(788, 336, SHA_TXT_IDX) pack_text_cfg(12, 1, 23);
+let d_lr = !20 $$@gfx_text pack_xy_arena(680, 396, LBL_RISK_IDX) pack_text_cfg(LBL_RISK_LEN, 1, 27);
+let d_rv = !20 $$@gfx_text pack_xy_arena(796, 396, RISK_TXT_IDX) pack_text_cfg(4, 2, 28);
+[ #0

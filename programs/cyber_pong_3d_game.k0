@@ -1,0 +1,189 @@
+// Kern0 Flagship Multi-Lib Game: CYBER-PONG 3D
+// Showcases: k0_gfx2d + k0_ui_pro + k0_physics3d + k0_physics2d + k0_audio + k0_strings + k0_io_ext
+use ui_draw
+use k0_ui_kit
+use k0_gfx2d
+use k0_ui_pro
+use k0_strings
+use k0_io_ext
+use k0_audio
+use k0_physics2d
+use k0_physics3d
+
+str_def TITLE     @ 1000 = "K0 CYBER-PONG 3D";
+str_def BADGE     @ 1010 = "7 LIBS LIVE";
+str_def HDR_VIEW  @ 1020 = "3D ARENA (MOUSE = PADDLE)";
+str_def HDR_HUD   @ 1030 = "TELEMETRY & CONTROLS";
+str_def LBL_SCORE @ 1040 = "SCORE:";
+str_def LBL_BEST  @ 1050 = "BEST:";
+str_def LBL_SPEC  @ 1060 = "AUDIO DFT SPECTRUM";
+str_def LBL_GRAV  @ 1070 = "EARTH GRAVITY";
+str_def LBL_SFX   @ 1080 = "AUDIO FX";
+str_def BTN_PAUSE @ 1090 = "PAUSE / PLAY";
+str_def BTN_RESET @ 1100 = "RESET BALL";
+str_def SCORE_TXT @ 1120 = "0";
+str_def BEST_TXT  @ 1130 = "0";
+
+let init_once = ? [ #100
+  $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1 $\N1
+    ] #100 #1
+    ] #104 #0
+    ] #105 #0
+    ] #106 #0
+    ] #107 #1
+    ] #108 #0
+    // World params at arena[100..103]: grav=0, drag=256, rest=256, floor=32918
+    } #100 #0 } #101 #256 } #102 #256 } #103 #32918
+    // Ball 3D body at arena[300..305]: x=32768, y=32768, z=32820, vx=32769, vy=32769, vz=32763
+    } #300 #32768 } #301 #32768 } #302 #32820 } #303 #32769 } #304 #32769 } #305 #32763
+    // Camera at arena[370..373]: focal=360, cx=462, cy=400, zoff=240
+    } #370 #360 } #371 #462 } #372 #400 } #373 #240
+    // Far 3D tunnel corners for wireframe projection (arena[400..411]): +y is UP in phys3d_project_2d
+    } #400 #32558 } #401 #32918 } #402 #33008
+    } #403 #32978 } #404 #32918 } #405 #33008
+    } #406 #32978 } #407 #32618 } #408 #33008
+    } #409 #32558 } #410 #32618 } #411 #33008
+    // Initial audio buffer (5000..7205) + 16-sample visual DFT buffer (480..495) -> spectrum (600..607)
+    $@audio_gen_buf + #5000 + * #2205 #1048576 + * #8 #68719476736 * #3 #281474976710656
+    $@audio_gen_buf + #480 + * #16 #1048576 + * #48 #68719476736 * #3 #281474976710656
+    $@audio_spec16_peak + #480 * #600 #1048576
+    @init_strings
+  #0;
+
+let in_w = ~21;
+let tick_upd = ] #101 + [ #101 #1;
+let mx_raw = & > in_w #28 #4095;
+let my_raw = & > in_w #40 #4095;
+let pad_cx = C mx_raw #120 #800;
+let pad_cy = C my_raw #190 #620;
+
+// Update gravity (downward = -y in 3D camera space) from toggle mem[104]
+let upd_grav = ? [ #104 #0 ? [ #108 } #304 - { #304 #1 #0;
+
+// Physics step when not paused (mem[108] == 0)
+let do_step = ? [ #108
+  $\N2 $\N2 $\N2 $\N2 $\N2 $\N2
+    let bx_w = { #300;
+    let by_w = { #301;
+    let bz_w = { #302;
+    let bvx = { #303;
+    let bvy = { #304;
+    let bvz = { #305;
+    // X wall bounce [-210..+210] around 32768 -> [32558..32978] with position clamp
+    let wx = ? - bx_w #32558
+      $\N1 } #303 - #65536 bvx } #300 #32558
+      ? - #32978 bx_w $\N1 } #303 - #65536 bvx } #300 #32978 #0;
+    // Floor bounce at y=32628 (-140) and Ceiling at y=32908 (+140) with position clamp
+    let wy = ? - by_w #32628
+      $\N1 } #304 - #65536 bvy } #301 #32628
+      ? - #32908 by_w $\N1 } #304 - #65536 bvy } #301 #32908 #0;
+    // Far Z wall bounce at 33008
+    let wz_far = ? - #33008 bz_w $\N1 } #305 - #65536 bvz } #302 #33008 #0;
+    // Front Z paddle plane check at z <= 32768
+    ? - bz_w #32768
+      let sc_pt = $@phys3d_project_2d + #300 * #370 #1048576;
+        let sx = & sc_pt #65535;
+        let sy = & > sc_pt #16 #65535;
+        // Ball box at arena[450..453], Paddle box at arena[460..463]
+        let sb = $\N1 $\N1 $\N1 } #453 #40 } #452 #40 } #451 - sy #20 } #450 - sx #20;
+        let sp = $\N1 $\N1 $\N1 } #463 #100 } #462 #150 } #461 - pad_cy #50 } #460 - pad_cx #75;
+        let hit = $@phys2d_aabb_hit + #450 * #460 #1048576;
+        ? hit
+          // MISS: reset ball & score
+          $\N1 $\N1 $\N1 $\N1 ] #105 #0 ] #0 #0 } #305 #32773 } #302 #32888 } #300 #32768
+          // HIT: bounce forward, increment score & best, synth chime, optional play!
+          $\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2
+            } #302 #32772
+            } #305 + #32768 #5
+            $\N2
+              ? [ #107 #0 !10 | #4785074604081152 + #5000 * #2205 #65536
+              $@audio_spec16_peak + #480 * #600 #1048576
+            $@audio_gen_buf + #480 + * #16 #1048576 + * * + #1 & [ #105 #6 #16 #68719476736 * #3 #281474976710656
+            $@audio_gen_buf + #5000 + * #2205 #1048576 + * + #5 & [ #105 #7 #68719476736 * #3 #281474976710656
+            ? - [ #105 [ #106 #0 ] #106 [ #105
+            ] #0 [ #105
+            ] #105 + [ #105 #1
+      #0
+    $@phys3d_step_body + #300 * #100 #1048576
+    #0 #0 #0 #0 #0
+  #0;
+
+// Update HUD strings
+let upd_txt = $\N1 $@str_write_u64 + [ #106 * BEST_TXT_IDX #4294967296 $@str_write_u64 + [ #105 * SCORE_TXT_IDX #4294967296;
+
+// Render background + header
+let r_bg = !20 $$@gfx_rrect pack_box(0, 0, 1280, 720) pack_rc(0, 15);
+let r_hdr = !20 $$@gfx_grad_v pack_box(0, 0, 1280, 76) #974;
+let r_ti = !20 $$@gfx_text pack_xy_arena(32, 24, TITLE_IDX) pack_text_cfg(TITLE_LEN, 2, 28);
+let r_bd = $$@ui_pro_badge pack_box(1060, 22, 184, 24) + BADGE_IDX * BADGE_LEN #1048576;
+
+// 3D Viewport Card + Wireframe Perspective Box
+let r_c0 = $$@ui_pro_card pack_box(32, 96, 860, 592) + HDR_VIEW_IDX * HDR_VIEW_LEN #1048576;
+let p_tl = $@phys3d_project_2d + #400 * #370 #1048576;
+let p_tr = $@phys3d_project_2d + #403 * #370 #1048576;
+let p_br = $@phys3d_project_2d + #406 * #370 #1048576;
+let p_bl = $@phys3d_project_2d + #409 * #370 #1048576;
+let x0 = & p_tl #65535;
+let y0 = & > p_tl #16 #65535;
+let x1 = & p_tr #65535;
+let y1 = & > p_tr #16 #65535;
+let x2 = & p_br #65535;
+let y2 = & > p_br #16 #65535;
+let x3 = & p_bl #65535;
+let y3 = & > p_bl #16 #65535;
+// Draw far rectangle + 4 depth rails
+let r_wf = $\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2 $\N2
+  !20 $$@gfx_line + x0 + * y0 #4096 + * x1 #16777216 * y1 #68719476736 #19
+  !20 $$@gfx_line + x1 + * y1 #4096 + * x2 #16777216 * y2 #68719476736 #19
+  !20 $$@gfx_line + x2 + * y2 #4096 + * x3 #16777216 * y3 #68719476736 #19
+  !20 $$@gfx_line + x3 + * y3 #4096 + * x0 #16777216 * y0 #68719476736 #19
+  !20 $$@gfx_line + #100 + * #150 #4096 + * x0 #16777216 * y0 #68719476736 #21
+  !20 $$@gfx_line + #820 + * #150 #4096 + * x1 #16777216 * y1 #68719476736 #21
+  !20 $$@gfx_line + #820 + * #650 #4096 + * x2 #16777216 * y2 #68719476736 #21
+  !20 $$@gfx_line + #100 + * #650 #4096 + * x3 #16777216 * y3 #68719476736 #21
+  #0;
+
+// Project 3D ball & 3D floor shadow (ball_x, floor_y=32618, ball_z)
+let b_proj = $@phys3d_project_2d + #300 * #370 #1048576;
+let bsx = C & b_proj #65535 #64 #860;
+let bsy = C & > b_proj #16 #65535 #160 #645;
+let sh_prep = $\N1 $\N1 } #382 { #302 } #381 #32618 } #380 { #300;
+let sh_proj = $@phys3d_project_2d + #380 * #370 #1048576;
+let sh_y = C & > sh_proj #16 #65535 #512 #650;
+let brad = - #28 > - { #302 #32768 #4;
+let r_ball = $\N2
+  !20 $$@gfx_circle + bsx + * bsy #4096 * brad #16777216 #23
+  !20 $$@gfx_circle + bsx + * sh_y #4096 * > brad #1 #16777216 #16;
+
+// Draw player paddle at (pad_cx, pad_cy) with bright cyan border + center dot
+let r_pad = $\N2
+  !20 $$@gfx_circle + pad_cx + * pad_cy #4096 * #6 #16777216 #23
+  !20 $$@gfx_border + - pad_cx #75 + * - pad_cy #50 #4096 + * #150 #16777216 * #100 #68719476736 pack_rc(8, 23);
+
+// Right HUD Card + Controls
+let r_c1 = $$@ui_pro_card pack_box(912, 96, 336, 592) + HDR_HUD_IDX * HDR_HUD_LEN #1048576;
+let r_ls = !20 $$@gfx_text pack_xy_arena(940, 160, LBL_SCORE_IDX) pack_text_cfg(LBL_SCORE_LEN, 1, 27);
+let r_sv = !20 $$@gfx_text pack_xy_arena(1040, 154, SCORE_TXT_IDX) pack_text_cfg(6, 2, 24);
+let r_lb = !20 $$@gfx_text pack_xy_arena(940, 204, LBL_BEST_IDX) pack_text_cfg(LBL_BEST_LEN, 1, 27);
+let r_bv = !20 $$@gfx_text pack_xy_arena(1040, 204, BEST_TXT_IDX) pack_text_cfg(6, 1, 28);
+
+// Audio DFT Spectrum 7-bar visualizer
+let r_lsp = !20 $$@gfx_text pack_xy_arena(940, 254, LBL_SPEC_IDX) pack_text_cfg(LBL_SPEC_LEN, 1, 27);
+let r_sp = ^ #7 #0 $\N2 + b #1
+  let bh = C > { + #601 a #18 #8 #90;
+  !20 $$@gfx_rrect + + #940 * b #40 + * - #370 bh #4096 + * #28 #16777216 * bh #68719476736 pack_rc(4, 23);
+
+// Toggles & Buttons
+let r_tg_lbl = !20 $$@gfx_text pack_xy_arena(1010, 408, LBL_GRAV_IDX) pack_text_cfg(LBL_GRAV_LEN, 1, 28);
+let r_tg = $$@ui_pro_toggle in_w + #940 + * #400 #4096 * #104 #16777216;
+let r_sf_lbl = !20 $$@gfx_text pack_xy_arena(1010, 458, LBL_SFX_IDX) pack_text_cfg(LBL_SFX_LEN, 1, 28);
+let r_sf = $$@ui_pro_toggle in_w + #940 + * #450 #4096 * #107 #16777216;
+
+let cfg_b1 = ] #240 + BTN_PAUSE_IDX + * BTN_PAUSE_LEN #1048576 + * #21 #67108864 * #22 #4294967296;
+let b_pause = $$@ui_pro_button in_w pack_box(940, 510, 280, 48);
+let u_pause = ? b_pause #0 ] #108 - #1 [ #108;
+
+let cfg_b2 = ] #240 + BTN_RESET_IDX + * BTN_RESET_LEN #1048576 + * #19 #67108864 * #25 #4294967296;
+let b_reset = $$@ui_pro_button in_w pack_box(940, 576, 280, 48);
+let u_reset = ? b_reset #0 $\N1 $\N1 } #300 #32768 } #301 #32768 } #302 #32888;
+[ #0

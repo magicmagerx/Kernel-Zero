@@ -5,10 +5,14 @@ mod fuse;
 mod graph;
 mod jit_arm64;
 mod jit_x64;
+mod jit_x64_ssa;
 mod libpack;
 mod opt;
 mod par_exec;
 mod parser;
+mod regalloc;
+mod ssa;
+mod ssa_opt;
 mod stdlib;
 mod typecheck;
 mod vm;
@@ -682,6 +686,30 @@ fn cmd_test_golden() -> Result<(), String> {
             wire: r"^ #100 #0 + a + & a #1 #3",
             oracle_val: 0,
             expected: Some((Eff::Pure, Ty::Nat, 399, vec![], 0)),
+        },
+        GoldenCase {
+            name: "highRegPressure14",
+            wire: r"$\N0 $\N0 $\N0 $\N0 $\N0 $\N0 $\N0 $\N0 $\N0 $\N0 $\N0 $\N0 $\N0 $\N0 +++++++++++++@0@1@2@3@4@5@6@7@8@9@10@11@12@13 #14 #13 #12 #11 #10 #9 #8 #7 #6 #5 #4 #3 #2 #1",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 105, vec![], 0)),
+        },
+        GoldenCase {
+            name: "phiSwapFib10",
+            wire: r"$\N1 ^ #10 #0 $\N1 $\N1 ] #0 @1 ] #1 + [ #0 @0 [ #1 ] #1 #1",
+            oracle_val: 0,
+            expected: Some((Eff::State, Ty::Nat, 55, vec![], 55)),
+        },
+        GoldenCase {
+            name: "u32BoundaryAdd",
+            wire: r"+ #4294967295 #1",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 4294967296, vec![], 0)),
+        },
+        GoldenCase {
+            name: "divModZeroDyn",
+            wire: r"$\N0 + / #123 a : #456 a #0",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 0, vec![], 0)),
         },
     ];
 
@@ -2181,7 +2209,8 @@ fn cmd_codegen_stats() -> Result<(), String> {
     let forced_expr = parse_expr(r"\N0 ^ #10000000 #0 + a + & a #1 #3")?;
     let forced_opt = optimize(&forced_expr);
     let (f_bytes, f_spills) = jit_x64::jit_codegen_stats(&forced_opt)?;
-    println!("CODEGEN_STATS kernel=forcedLoop10m x64_bytes={f_bytes} spills={f_spills}");
+    let (fs_bytes, fs_spills, fs_w32) = jit_x64_ssa::ssa_codegen_stats(&forced_opt)?;
+    println!("CODEGEN_STATS kernel=forcedLoop10m tree_bytes={f_bytes} tree_spills={f_spills} ssa_bytes={fs_bytes} ssa_spills={fs_spills} w32_ops={fs_w32}");
 
     for (pack, kname) in [
         ("libs/k0_color.k0lib", "color_hsv_to_rgb"),
@@ -2206,7 +2235,8 @@ fn cmd_codegen_stats() -> Result<(), String> {
         );
         let opt = optimize(&applied);
         let (bytes, spills) = jit_x64::jit_codegen_stats(&opt)?;
-        println!("CODEGEN_STATS kernel={kname} x64_bytes={bytes} spills={spills}");
+        let (s_bytes, s_spills, s_w32) = jit_x64_ssa::ssa_codegen_stats(&opt)?;
+        println!("CODEGEN_STATS kernel={kname} tree_bytes={bytes} tree_spills={spills} ssa_bytes={s_bytes} ssa_spills={s_spills} w32_ops={s_w32}");
     }
     Ok(())
 }
