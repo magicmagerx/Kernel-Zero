@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, OnceLock};
 use std::time::Instant;
 
-use crate::jit_x64::{host_emit_count, host_recv_zero, K0JitFn, HostVTable};
+use crate::jit_x64::{host_emit_count, host_recv_zero, HostVTable, K0BatchFn, K0JitFn};
 use crate::vm::ARENA_LEN;
 
 #[derive(Debug, Clone, Copy)]
@@ -15,9 +15,21 @@ pub struct ParStats {
     pub checksum: u64,
 }
 
+#[repr(align(64))]
+#[derive(Clone, Copy, Default)]
+struct AlignedSlot<T>(T);
+
+#[repr(align(64))]
+struct AlignedAtomicU64(AtomicU64);
+
+#[repr(align(64))]
+struct AlignedAtomicUsize(AtomicUsize);
+
+#[repr(align(64))]
 #[derive(Clone, Copy)]
 struct JobDesc {
     jit_fn_addr: usize,
+    batch_fn_addr: usize,
     init_mem: [u64; 256],
     arena_ptr: *const u64,
     arena_len: usize,
@@ -32,6 +44,7 @@ impl Default for JobDesc {
     fn default() -> Self {
         Self {
             jit_fn_addr: 0,
+            batch_fn_addr: 0,
             init_mem: [0u64; 256],
             arena_ptr: std::ptr::null(),
             arena_len: 0,
@@ -52,11 +65,11 @@ struct WorkerPool {
     dispatch_lock: Mutex<()>,
     park_lock: Mutex<()>,
     park_cv: Condvar,
-    parked: AtomicUsize,
-    epoch: AtomicU64,
-    done: AtomicUsize,
+    parked: AlignedAtomicUsize,
+    epoch: AlignedAtomicU64,
+    done: AlignedAtomicUsize,
     cur_job: UnsafeCell<JobDesc>,
-    results: UnsafeCell<Vec<(u64, u64, u64)>>,
+    results: UnsafeCell<Vec<AlignedSlot<(u64, u64, u64)>>>,
     w0_arena: UnsafeCell<Vec<u64>>,
     w0_prev_arena_len: UnsafeCell<usize>,
 }
@@ -102,16 +115,24 @@ unsafe fn exec_worker_slice(
         arena: arena_ptr,
     };
 
-    let jit_fn: K0JitFn = std::mem::transmute(job.jit_fn_addr);
-    let t0 = Instant::now();
-    let mut chk = 0u64;
-    let mut last = 0u64;
     let arg = job.arg;
-    for _ in 0..chunk {
-        let res = jit_fn(arg, &mut vt as *mut HostVTable);
-        chk = chk.wrapping_add(res);
-        last = res;
-    }
+    let t0 = Instant::now();
+    let (chk, last) = if job.batch_fn_addr != 0 {
+        let batch_fn: K0BatchFn = std::mem::transmute(job.batch_fn_addr);
+        let mut chk_out = 0u64;
+        let last_out = batch_fn(arg, &mut vt as *mut HostVTable, chunk, &mut chk_out as *mut u64);
+        (chk_out, last_out)
+    } else {
+        let jit_fn: K0JitFn = std::mem::transmute(job.jit_fn_addr);
+        let mut chk = 0u64;
+        let mut last = 0u64;
+        for _ in 0..chunk {
+            let res = jit_fn(arg, &mut vt as *mut HostVTable);
+            chk = chk.wrapping_add(res);
+            last = res;
+        }
+        (chk, last)
+    };
     let dt_ns = t0.elapsed().as_nanos() as u64;
     (chk, last, dt_ns)
 }
@@ -123,11 +144,11 @@ fn worker_loop(pool: &'static WorkerPool, tid: usize) {
     let mut seen_epoch = 0u64;
 
     loop {
-        let mut next_epoch = pool.epoch.load(Ordering::Acquire);
+        let mut next_epoch = pool.epoch.0.load(Ordering::Acquire);
         if next_epoch == seen_epoch {
-            for _ in 0..2048 {
+            for _ in 0..4096 {
                 std::hint::spin_loop();
-                next_epoch = pool.epoch.load(Ordering::Acquire);
+                next_epoch = pool.epoch.0.load(Ordering::Acquire);
                 if next_epoch != seen_epoch {
                     break;
                 }
@@ -135,15 +156,15 @@ fn worker_loop(pool: &'static WorkerPool, tid: usize) {
         }
         if next_epoch == seen_epoch {
             let mut guard = pool.park_lock.lock().unwrap();
-            pool.parked.fetch_add(1, Ordering::SeqCst);
+            pool.parked.0.fetch_add(1, Ordering::SeqCst);
             loop {
-                next_epoch = pool.epoch.load(Ordering::SeqCst);
+                next_epoch = pool.epoch.0.load(Ordering::SeqCst);
                 if next_epoch != seen_epoch {
                     break;
                 }
                 guard = pool.park_cv.wait(guard).unwrap();
             }
-            pool.parked.fetch_sub(1, Ordering::SeqCst);
+            pool.parked.0.fetch_sub(1, Ordering::SeqCst);
         }
         seen_epoch = next_epoch;
 
@@ -152,8 +173,8 @@ fn worker_loop(pool: &'static WorkerPool, tid: usize) {
             if tid < job.t_count {
                 let res = exec_worker_slice(job, tid, &mut mem, &mut arena, &mut prev_arena_len);
                 let out = &mut *pool.results.get();
-                out[tid] = res;
-                pool.done.fetch_add(1, Ordering::Release);
+                out[tid] = AlignedSlot(res);
+                pool.done.0.fetch_add(1, Ordering::Release);
             }
         }
     }
@@ -165,21 +186,19 @@ fn get_pool() -> &'static WorkerPool {
             .map(|n| n.get())
             .unwrap_or(1)
             .max(1);
-        let pool = WorkerPool {
+        WorkerPool {
             num_threads,
             dispatch_lock: Mutex::new(()),
             park_lock: Mutex::new(()),
             park_cv: Condvar::new(),
-            parked: AtomicUsize::new(0),
-            epoch: AtomicU64::new(0),
-            done: AtomicUsize::new(0),
+            parked: AlignedAtomicUsize(AtomicUsize::new(0)),
+            epoch: AlignedAtomicU64(AtomicU64::new(0)),
+            done: AlignedAtomicUsize(AtomicUsize::new(0)),
             cur_job: UnsafeCell::new(JobDesc::default()),
-            results: UnsafeCell::new(vec![(0, 0, 0); num_threads]),
+            results: UnsafeCell::new(vec![AlignedSlot((0, 0, 0)); num_threads]),
             w0_arena: UnsafeCell::new(vec![0u64; ARENA_LEN]),
             w0_prev_arena_len: UnsafeCell::new(0),
-        };
-        // Leak-free static via OnceLock; spawn N-1 persistent workers once.
-        pool
+        }
     })
 }
 
@@ -191,13 +210,12 @@ fn ensure_workers(pool: &'static WorkerPool) {
             std::thread::Builder::new()
                 .name(format!("k0-worker-{tid}"))
                 .spawn(move || worker_loop(pool, tid))
-                .expect("failed to spawn persistent K0 worker");
+                .expect("failed to spawn persistent Kern0 worker");
         }
     });
 }
 
-/// Execute a Pure or State K0 JIT kernel across `threads` OS threads with a persistent worker pool.
-/// Each worker reuses pre-allocated `[u64; 256]` scratchpad and active-slice arena buffers.
+#[allow(dead_code)]
 pub fn run_parallel_jit(
     jit_fn: K0JitFn,
     initial_mem: &[u64; 256],
@@ -206,8 +224,30 @@ pub fn run_parallel_jit(
     threads: usize,
     total_calls: u64,
 ) -> ParStats {
+    run_parallel_batch_jit(
+        jit_fn,
+        None,
+        initial_mem,
+        initial_arena,
+        arg,
+        threads,
+        total_calls,
+    )
+}
+
+/// Execute a Pure or State Kern0 JIT kernel across `threads` OS threads with a 64B-aligned
+/// persistent worker pool and optional inlined native batch entry (`K0BatchFn`).
+pub fn run_parallel_batch_jit(
+    jit_fn: K0JitFn,
+    batch_fn: Option<K0BatchFn>,
+    initial_mem: &[u64; 256],
+    initial_arena: Option<&[u64]>,
+    arg: u64,
+    threads: usize,
+    total_calls: u64,
+) -> ParStats {
     let pool = get_pool();
-    let t_count = threads.clamp(1, pool.num_threads);
+    let mut t_count = threads.clamp(1, pool.num_threads);
     if total_calls == 0 {
         return ParStats {
             threads: t_count,
@@ -216,6 +256,11 @@ pub fn run_parallel_jit(
             last_result: 0,
             checksum: 0,
         };
+    }
+
+    // Small-workload guard: trivial batches run directly on the calling thread
+    if total_calls < 64 {
+        t_count = 1;
     }
 
     if t_count > 1 {
@@ -232,6 +277,7 @@ pub fn run_parallel_jit(
 
     let job = JobDesc {
         jit_fn_addr: jit_fn as usize,
+        batch_fn_addr: batch_fn.map(|f| f as usize).unwrap_or(0),
         init_mem: *initial_mem,
         arena_ptr,
         arena_len,
@@ -247,9 +293,9 @@ pub fn run_parallel_jit(
     }
 
     if t_count > 1 {
-        pool.done.store(0, Ordering::Release);
-        pool.epoch.fetch_add(1, Ordering::SeqCst);
-        if pool.parked.load(Ordering::SeqCst) > 0 {
+        pool.done.0.store(0, Ordering::Release);
+        pool.epoch.0.fetch_add(1, Ordering::SeqCst);
+        if pool.parked.0.load(Ordering::SeqCst) > 0 {
             let _pg = pool.park_lock.lock().unwrap();
             pool.park_cv.notify_all();
         }
@@ -268,7 +314,7 @@ pub fn run_parallel_jit(
 
     if t_count > 1 {
         let wait_workers = t_count - 1;
-        while pool.done.load(Ordering::Acquire) < wait_workers {
+        while pool.done.0.load(Ordering::Acquire) < wait_workers {
             std::hint::spin_loop();
         }
     }
@@ -279,7 +325,8 @@ pub fn run_parallel_jit(
 
     if t_count > 1 {
         let results = unsafe { &*pool.results.get() };
-        for &(chk, last, dt) in &results[1..t_count] {
+        for slot in &results[1..t_count] {
+            let (chk, last, dt) = slot.0;
             checksum = checksum.wrapping_add(chk);
             if dt > 0 || chk != 0 || last != 0 {
                 last_result = last;

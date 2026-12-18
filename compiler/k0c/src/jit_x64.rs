@@ -13,6 +13,8 @@ pub struct HostVTable {
 }
 
 pub type K0JitFn = unsafe extern "win64" fn(arg0: u64, vtable: *mut HostVTable) -> u64;
+pub type K0BatchFn =
+    unsafe extern "win64" fn(arg0: u64, vtable: *mut HostVTable, iters: u64, out_chk: *mut u64) -> u64;
 
 const MEM_COMMIT: u32 = 0x1000;
 const MEM_RESERVE: u32 = 0x2000;
@@ -70,6 +72,10 @@ impl JitBuffer {
 
     pub fn as_fn(&self) -> K0JitFn {
         unsafe { std::mem::transmute::<*const u8, K0JitFn>(self.ptr) }
+    }
+
+    pub fn as_batch_fn(&self) -> K0BatchFn {
+        unsafe { std::mem::transmute::<*const u8, K0BatchFn>(self.ptr) }
     }
 }
 
@@ -968,6 +974,19 @@ impl X64Asm {
         self.buf.extend_from_slice(&rel.to_le_bytes());
     }
 
+    fn emit_jcc_to(&mut self, opcode2: u8, target: usize) {
+        let rel8 = (target as isize) - ((self.buf.len() + 2) as isize);
+        if (-128..=127).contains(&rel8) {
+            self.emit_u8(opcode2 - 0x10); // 0F 84 -> 74, 0F 85 -> 75, etc.
+            self.emit_u8(rel8 as i8 as u8);
+        } else {
+            self.buf.extend_from_slice(&[0x0F, opcode2]);
+            let next_ip = (self.buf.len() + 4) as isize;
+            let rel = (target as isize - next_ip) as i32;
+            self.buf.extend_from_slice(&rel.to_le_bytes());
+        }
+    }
+
     pub(crate) fn patch_rel32(&mut self, patch_pos: usize) {
         let target = self.buf.len() as isize;
         let next_ip = (patch_pos + 4) as isize;
@@ -1851,26 +1870,95 @@ impl X64Asm {
                         }
                     }
 
-                    let loop_start = self.buf.len();
+                    // Cost-gated 4x loop unrolling (Section 2.2) + macro-fused dec/jnz (Section 2.1)
+                    let eligible_unroll4 = !is_while
+                        && ast_node_count(body) <= 16
+                        && !has_io_jit(body)
+                        && !has_loop_jit(body)
+                        && !has_arena_dot(body)
+                        && !has_dynamic_div_mod(body);
+                    let mut do_unroll4 = false;
+                    if eligible_unroll4 {
+                        let mut probe = X64Asm::new(self.env.clone());
+                        probe.enable_avx2 = self.enable_avx2;
+                        probe.mem_offset = self.mem_offset;
+                        probe.dag_bus = self.dag_bus;
+                        probe.mem_reg_map = self.mem_reg_map.clone();
+                        probe.callee_saved_rsi_rdi = self.callee_saved_rsi_rdi;
+                        probe.reg_loop_free = false;
+                        probe.env.push(EnvLoc::RegRbp);
+                        if probe.compile_to_reg(body, REG_RAX, body_free_mask, spill_idx).is_ok()
+                            && probe.buf.len() <= 48
+                            && probe.spill_ops == 0
+                        {
+                            do_unroll4 = true;
+                        }
+                    }
+
                     self.buf.extend_from_slice(&[0x48, 0x85, 0xDB]); // test rbx, rbx
-                    let done1 = self.emit_jcc_placeholder(0x84); // jz
+                    let done1 = self.emit_jcc_placeholder(0x84); // jz done1
                     let done2 = if is_while {
                         self.buf.extend_from_slice(&[0x48, 0x85, 0xED]); // test rbp, rbp
-                        Some(self.emit_jcc_placeholder(0x89)) // jns
+                        Some(self.emit_jcc_placeholder(0x89)) // jns done2
                     } else {
                         None
                     };
 
-                    self.reg_loop_free = false;
-                    self.env.push(EnvLoc::RegRbp);
-                    let res = self.compile_to_reg(body, REG_RAX, body_free_mask, spill_idx);
-                    self.env.pop();
-                    self.reg_loop_free = true;
-                    res?;
+                    if do_unroll4 {
+                        // Save rem = rbx & 3 on stack, rbx = rbx >> 2
+                        self.buf.extend_from_slice(&[0x48, 0x89, 0xD8]); // mov rax, rbx
+                        self.buf.extend_from_slice(&[0x83, 0xE0, 0x03]); // and eax, 3
+                        self.emit_push_reg(REG_RAX);
+                        self.buf.extend_from_slice(&[0x48, 0xC1, 0xEB, 0x02]); // shr rbx, 2
+                        let tail_check = self.emit_jcc_placeholder(0x84); // jz tail_check
 
-                    self.emit_mov_rr(REG_RBP, REG_RAX);
-                    self.buf.extend_from_slice(&[0x48, 0xFF, 0xCB]); // dec rbx
-                    self.emit_jmp_to(loop_start);
+                        let loop4_head = self.buf.len();
+                        self.reg_loop_free = false;
+                        self.env.push(EnvLoc::RegRbp);
+                        for _ in 0..4 {
+                            self.compile_to_reg(body, REG_RAX, body_free_mask, spill_idx)?;
+                            self.emit_mov_rr(REG_RBP, REG_RAX);
+                        }
+                        self.env.pop();
+                        self.reg_loop_free = true;
+                        self.buf.extend_from_slice(&[0x48, 0xFF, 0xCB]); // dec rbx
+                        self.emit_jcc_to(0x85, loop4_head); // jnz loop4_head (macro-fused!)
+
+                        self.patch_rel32(tail_check);
+                        self.emit_pop_reg(REG_RBX); // rbx = rem (0..3)
+                        self.buf.extend_from_slice(&[0x48, 0x85, 0xDB]); // test rbx, rbx
+                        let tail_done = self.emit_jcc_placeholder(0x84); // jz tail_done
+
+                        let tail_head = self.buf.len();
+                        self.reg_loop_free = false;
+                        self.env.push(EnvLoc::RegRbp);
+                        self.compile_to_reg(body, REG_RAX, body_free_mask, spill_idx)?;
+                        self.env.pop();
+                        self.reg_loop_free = true;
+                        self.emit_mov_rr(REG_RBP, REG_RAX);
+                        self.buf.extend_from_slice(&[0x48, 0xFF, 0xCB]); // dec rbx
+                        self.emit_jcc_to(0x85, tail_head); // jnz tail_head (macro-fused!)
+                        self.patch_rel32(tail_done);
+                    } else {
+                        let loop_start = self.buf.len();
+                        self.reg_loop_free = false;
+                        self.env.push(EnvLoc::RegRbp);
+                        let res = self.compile_to_reg(body, REG_RAX, body_free_mask, spill_idx);
+                        self.env.pop();
+                        self.reg_loop_free = true;
+                        res?;
+
+                        self.emit_mov_rr(REG_RBP, REG_RAX);
+                        self.buf.extend_from_slice(&[0x48, 0xFF, 0xCB]); // dec rbx
+                        if is_while {
+                            let d_end = self.emit_jcc_placeholder(0x84); // jz d_end
+                            self.buf.extend_from_slice(&[0x48, 0x85, 0xED]); // test rbp, rbp
+                            self.emit_jcc_to(0x88, loop_start); // js loop_start
+                            self.patch_rel32(d_end);
+                        } else {
+                            self.emit_jcc_to(0x85, loop_start); // jnz loop_start (macro-fused!)
+                        }
+                    }
 
                     self.patch_rel32(done1);
                     if let Some(d2) = done2 {
@@ -1936,10 +2024,220 @@ pub fn compile_to_bytes_scalar(expr: &Expr) -> Result<Vec<u8>, String> {
     compile_to_bytes_impl(expr, false).map(|(b, _)| b)
 }
 
+fn ast_node_count(e: &Expr) -> usize {
+    match e {
+        Expr::Var(_) | Expr::Lit(_) | Expr::Recv(_) => 1,
+        Expr::Add(a, b)
+        | Expr::Sub(a, b)
+        | Expr::Mul(a, b)
+        | Expr::Div(a, b)
+        | Expr::Mod(a, b)
+        | Expr::Eq(a, b)
+        | Expr::Band(a, b)
+        | Expr::Bor(a, b)
+        | Expr::Shr(a, b)
+        | Expr::App(a, b)
+        | Expr::Store(a, b)
+        | Expr::ArenaStore(a, b) => 1 + ast_node_count(a) + ast_node_count(b),
+        Expr::Ifz(a, b, c)
+        | Expr::Loop(a, b, c)
+        | Expr::WhileBounded(a, b, c)
+        | Expr::ArenaDot(a, b, c) => 1 + ast_node_count(a) + ast_node_count(b) + ast_node_count(c),
+        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::Lam(_, _, v) => {
+            1 + ast_node_count(v)
+        }
+    }
+}
+
+fn has_dynamic_div_mod(e: &Expr) -> bool {
+    match e {
+        Expr::Div(a, b) | Expr::Mod(a, b) => {
+            let const_ok = matches!(b.as_ref(), Expr::Lit(d) if *d == 0 || *d == 1 || d.is_power_of_two() || magic_u64(*d).is_some());
+            !const_ok || has_dynamic_div_mod(a) || has_dynamic_div_mod(b)
+        }
+        Expr::Add(a, b)
+        | Expr::Sub(a, b)
+        | Expr::Mul(a, b)
+        | Expr::Eq(a, b)
+        | Expr::Band(a, b)
+        | Expr::Bor(a, b)
+        | Expr::Shr(a, b)
+        | Expr::App(a, b)
+        | Expr::Store(a, b)
+        | Expr::ArenaStore(a, b) => has_dynamic_div_mod(a) || has_dynamic_div_mod(b),
+        Expr::Ifz(a, b, c)
+        | Expr::Loop(a, b, c)
+        | Expr::WhileBounded(a, b, c)
+        | Expr::ArenaDot(a, b, c) => {
+            has_dynamic_div_mod(a) || has_dynamic_div_mod(b) || has_dynamic_div_mod(c)
+        }
+        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::Lam(_, _, v) => {
+            has_dynamic_div_mod(v)
+        }
+        _ => false,
+    }
+}
+
 #[allow(dead_code)]
 pub fn jit_codegen_stats(expr: &Expr) -> Result<(usize, usize), String> {
     compile_to_bytes_impl(expr, std::arch::is_x86_feature_detected!("avx2"))
         .map(|(b, spills)| (b.len(), spills))
+}
+
+/// Compile a Pure/State Kern0 expression into a fused native batch-loop function:
+/// `fn(arg0: u64, vtable: *mut HostVTable, iters: u64, out_chk: *mut u64) -> u64` (returns `last`).
+/// Emits callee-saved prologue/epilogue and base pointer pinning once per batch,
+/// loops inline via macro-fused `dec/jnz`, and applies cost-gated 4x unrolling on eligible kernels.
+pub fn compile_batch_x64(expr: &Expr) -> Result<Vec<u8>, String> {
+    let enable_avx2 = std::arch::is_x86_feature_detected!("avx2");
+    let (body, initial_env) = match expr {
+        Expr::Lam(_, _, b) => (b.as_ref(), vec![EnvLoc::RegR14]),
+        other => (other, Vec::new()),
+    };
+    if has_io_jit(body) {
+        return Err("compile_batch_x64 requires Pure or State kernel (no Agent I/O)".to_string());
+    }
+
+    let inner_loops = has_loop_jit(body);
+    let spills = max_spill_depth(body);
+    let need_r13 = uses_arena_jit(body);
+    let need_r14 = !initial_env.is_empty() && uses_var_jit(body);
+    let need_r15 = uses_mem_jit(body);
+
+    // Probe single-body size for Section 2.2 cost-gated 4x batch unrolling
+    let eligible_unroll4 = !inner_loops
+        && ast_node_count(body) <= 16
+        && !has_arena_dot(body)
+        && !has_dynamic_div_mod(body);
+    let mut do_unroll4 = false;
+    if eligible_unroll4 {
+        let mut probe = if enable_avx2 {
+            X64Asm::new(initial_env.clone())
+        } else {
+            X64Asm::new_scalar(initial_env.clone())
+        };
+        probe.callee_saved_rsi_rdi = false;
+        if probe.compile_to_reg(body, REG_RAX, SCRATCH_POOL, 3).is_ok()
+            && probe.buf.len() <= 48
+            && probe.spill_ops == 0
+        {
+            do_unroll4 = true;
+        }
+    }
+
+    let mut asm = if enable_avx2 {
+        X64Asm::new(initial_env)
+    } else {
+        X64Asm::new_scalar(initial_env)
+    };
+    asm.callee_saved_rsi_rdi = inner_loops;
+
+    // Minimal callee-saved prologue once for the entire batch
+    let mut pushed: Vec<u8> = Vec::with_capacity(7);
+    if need_r13 { pushed.push(13); }
+    if need_r14 { pushed.push(14); }
+    if need_r15 { pushed.push(15); }
+    pushed.push(REG_RBX);
+    pushed.push(REG_RBP);
+    if inner_loops {
+        pushed.push(REG_RSI);
+        pushed.push(REG_RDI);
+    }
+    for &r in &pushed {
+        asm.emit_push_reg(r);
+    }
+
+    if need_r14 {
+        asm.buf.extend_from_slice(&[0x49, 0x89, 0xCE]); // mov r14, rcx (arg0)
+    }
+    if need_r15 {
+        asm.buf.extend_from_slice(&[0x4C, 0x8B, 0x7A, 0x08]); // mov r15, [rdx + 8] (mem)
+    }
+    if need_r13 {
+        asm.buf.extend_from_slice(&[0x4C, 0x8B, 0x6A, 0x20]); // mov r13, [rdx + 32] (arena)
+    }
+
+    // Reserve frame: slot 0 = out_chk (r9), slot 1 = iters (when inner_loops), slot 2 = chk (when inner_loops), slot 3+ = spills
+    let spill_bytes = (spills + 3) * 8;
+    let align_extra = if (pushed.len() % 2) == 0 { 8 } else { 0 };
+    let frame_size = (32 + ((spill_bytes + 15) & !15) + align_extra) as u32;
+    asm.emit_sub_rsp(frame_size);
+
+    // Save out_chk (r9) at [rsp + 32]
+    asm.buf.extend_from_slice(&[0x4C, 0x89, 0x4C, 0x24, 0x20]); // mov [rsp + 32], r9
+
+    if inner_loops {
+        // Store iters (r8) at [rsp + 40], chk=0 at [rsp + 48], last=0 in [rsp + 56]
+        asm.buf.extend_from_slice(&[0x4C, 0x89, 0x44, 0x24, 0x28]); // mov [rsp + 40], r8
+        asm.buf.extend_from_slice(&[0x48, 0xC7, 0x44, 0x24, 0x30, 0, 0, 0, 0]); // mov qword [rsp + 48], 0
+        asm.buf.extend_from_slice(&[0x31, 0xC0]); // xor eax, eax (last = 0)
+        asm.buf.extend_from_slice(&[0x4D, 0x85, 0xC0]); // test r8, r8
+        let done_patch = asm.emit_jcc_placeholder(0x84); // jz done
+
+        let loop_head = asm.buf.len();
+        asm.compile_to_reg(body, REG_RAX, SCRATCH_POOL, 3)?;
+        asm.buf.extend_from_slice(&[0x48, 0x01, 0x44, 0x24, 0x30]); // add [rsp + 48], rax
+        asm.buf.extend_from_slice(&[0x48, 0xFF, 0x4C, 0x24, 0x28]); // dec qword [rsp + 40]
+        asm.emit_jcc_to(0x85, loop_head); // jnz loop_head
+
+        asm.patch_rel32(done_patch);
+        // Load chk -> rcx, out_chk -> rdx, store [rdx] = rcx (rax already holds last!)
+        asm.buf.extend_from_slice(&[0x48, 0x8B, 0x4C, 0x24, 0x30]); // mov rcx, [rsp + 48]
+        asm.buf.extend_from_slice(&[0x48, 0x8B, 0x54, 0x24, 0x20]); // mov rdx, [rsp + 32]
+        asm.buf.extend_from_slice(&[0x48, 0x89, 0x0A]); // mov [rdx], rcx
+    } else {
+        // Use rbx = iters, rbp = chk (both free across body!)
+        asm.buf.extend_from_slice(&[0x4C, 0x89, 0xC3]); // mov rbx, r8 (iters)
+        asm.buf.extend_from_slice(&[0x31, 0xED]); // xor ebp, ebp (chk = 0)
+        asm.buf.extend_from_slice(&[0x31, 0xC0]); // xor eax, eax (last = 0)
+        asm.buf.extend_from_slice(&[0x48, 0x85, 0xDB]); // test rbx, rbx
+        let done_patch = asm.emit_jcc_placeholder(0x84); // jz done
+
+        if do_unroll4 {
+            asm.buf.extend_from_slice(&[0x48, 0x89, 0xD8]); // mov rax, rbx
+            asm.buf.extend_from_slice(&[0x83, 0xE0, 0x03]); // and eax, 3
+            asm.emit_push_reg(REG_RAX);
+            asm.buf.extend_from_slice(&[0x48, 0xC1, 0xEB, 0x02]); // shr rbx, 2
+            let tail_check = asm.emit_jcc_placeholder(0x84); // jz tail_check
+
+            let loop4_head = asm.buf.len();
+            for _ in 0..4 {
+                asm.compile_to_reg(body, REG_RAX, SCRATCH_POOL, 3)?;
+                asm.buf.extend_from_slice(&[0x48, 0x01, 0xC5]); // add rbp, rax
+            }
+            asm.buf.extend_from_slice(&[0x48, 0xFF, 0xCB]); // dec rbx
+            asm.emit_jcc_to(0x85, loop4_head); // jnz loop4_head
+
+            asm.patch_rel32(tail_check);
+            asm.emit_pop_reg(REG_RBX); // rem (0..3)
+            asm.buf.extend_from_slice(&[0x48, 0x85, 0xDB]); // test rbx, rbx
+            let tail_done = asm.emit_jcc_placeholder(0x84); // jz tail_done
+
+            let tail_head = asm.buf.len();
+            asm.compile_to_reg(body, REG_RAX, SCRATCH_POOL, 3)?;
+            asm.buf.extend_from_slice(&[0x48, 0x01, 0xC5]); // add rbp, rax
+            asm.buf.extend_from_slice(&[0x48, 0xFF, 0xCB]); // dec rbx
+            asm.emit_jcc_to(0x85, tail_head); // jnz tail_head
+            asm.patch_rel32(tail_done);
+        } else {
+            let loop_head = asm.buf.len();
+            asm.compile_to_reg(body, REG_RAX, SCRATCH_POOL, 3)?;
+            asm.buf.extend_from_slice(&[0x48, 0x01, 0xC5]); // add rbp, rax
+            asm.buf.extend_from_slice(&[0x48, 0xFF, 0xCB]); // dec rbx
+            asm.emit_jcc_to(0x85, loop_head); // jnz loop_head
+        }
+
+        asm.patch_rel32(done_patch);
+        asm.buf.extend_from_slice(&[0x48, 0x8B, 0x54, 0x24, 0x20]); // mov rdx, [rsp + 32]
+        asm.buf.extend_from_slice(&[0x48, 0x89, 0x2A]); // mov [rdx], rbp
+    }
+
+    asm.emit_add_rsp(frame_size);
+    for &r in pushed.iter().rev() {
+        asm.emit_pop_reg(r);
+    }
+    asm.emit_u8(0xC3); // ret
+    Ok(asm.buf)
 }
 
 fn has_io_jit(e: &Expr) -> bool {

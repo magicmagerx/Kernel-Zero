@@ -1,4 +1,4 @@
-# Kern0 (`K0 v3.0.1`) — `K0-Dense`, `K0-UI` TrueColor & Terminal CLI Manual
+# Kern0 (`K0 v3.3`) — `K0-Dense`, `K0-UI` TrueColor & Terminal CLI Manual
 
 **Target:** Maximum LLM token density compiling straight to x86-64 silicon via `k0c`.
 
@@ -11,7 +11,7 @@
 | Op | Meaning | Effect |
 | :--- | :--- | :--- |
 | `#n` / `a..d` / `@i` | `u64` literal / De Bruijn var `0..3` / var `i` | `0` |
-| `+` `-` `*` `=` `&` `\|` `>` | Add / Sat-sub / Mul / Eq (`1`/`0`) / AND / OR / Shr (`≥64→0`) | `max` |
+| `+` `-` `*` `/` `:` `=` `&` `\|` `>` | Add / Sat-sub / Mul / Total Div (`x/0=0`) / Total Mod (`x:0=0`) / Eq (`1`/`0`) / AND / OR / Shr (`≥64→0`) | `max` |
 | `? c t f` / `$ f a` / `^ n i b` | Branch `c==0` / Apply / Bounded loop `n` times (`a=acc`) | `max` |
 | `[ idx` / `] idx val` | Load / Store `mem[idx & 255]` | `max(...,1)` |
 | `!ch e` / `~ch` | Emit `e` on `ch` (returns `e`) / Recv `u64` from `ch` | `2` |
@@ -76,9 +76,17 @@ cargo build --release --manifest-path compiler/k0c/Cargo.toml
 # 2. Rebuild all 45 stdlib .k0lib packs and regenerate specs/k0_stdlib_index.md
 ./compiler/k0c/target/release/k0c build-stdlib
 
-# 3. Verify VM == x86-64 JIT golden suite (23/23) and x86-64 == ARM64 parity (281/281)
+# 3. Verify VM == x86-64 JIT golden suite (40/40) and x86-64 == ARM64 parity (281/281)
 ./compiler/k0c/target/release/k0c test-golden
 ./compiler/k0c/target/release/k0c test-arm64
+
+# 3b. Native MCP server, structured diagnostics, auto-fix & agent onboarding
+./compiler/k0c/target/release/k0 init .
+./compiler/k0c/target/release/k0 mcp .
+./compiler/k0c/target/release/k0 check --json programs/quant_risk.k0
+./compiler/k0c/target/release/k0 check --fix programs/quant_risk.k0
+./compiler/k0c/target/release/k0 explain K0002
+./compiler/k0c/target/release/k0 patch programs/quant_risk.k0 --rev <hex16> --start 1 --end 1 --text "..."
 
 # 4. Run standalone .k0 / .k0b programs on x86-64 silicon
 ./compiler/k0c/target/release/k0 run programs/quant_risk.k0

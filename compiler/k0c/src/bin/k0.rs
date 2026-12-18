@@ -6,7 +6,7 @@ use k0c::dag::compile_dag_to_bytes;
 use k0c::diag::{check_file, explain_code, fix_file};
 use k0c::host_rt::{native_emit, native_recv, HostCapabilities, NativeHostRt};
 use k0c::jit_arm64::compile_to_arm64_bytes;
-use k0c::jit_x64::{compile_to_bytes, HostVTable, JitBuffer};
+use k0c::jit_x64::{compile_batch_x64, compile_to_bytes, HostVTable, JitBuffer};
 use k0c::libpack::fnv1a64;
 use k0c::mcp::run_mcp_server;
 use k0c::opt::optimize;
@@ -167,6 +167,10 @@ fn cmd_run(file: &str, arg0: u64, iters: u64, caps: HostCapabilities) -> Result<
 fn main() {
     let args: Vec<String> = env::args().collect();
     let res = match args.get(1).map(|s| s.as_str()) {
+        Some("--version") | Some("-V") => {
+            println!("k0 {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some("check") => {
             let mut json_mode = false;
             let mut fix_mode = false;
@@ -469,6 +473,9 @@ fn main() {
                     let opt = optimize(&prog.nodes[0]);
                     let bytes = compile_to_bytes(&opt)?;
                     let buf = JitBuffer::from_bytes(&bytes)?;
+                    let batch_buf = compile_batch_x64(&opt)
+                        .ok()
+                        .and_then(|b| JitBuffer::from_bytes(&b).ok());
                     let mut init_mem = [0u64; 256];
                     for &(slot, val) in &prog.init_mem {
                         if slot < 256 {
@@ -476,8 +483,9 @@ fn main() {
                         }
                     }
                     let arena = vec![0u64; k0c::vm::ARENA_LEN];
-                    let st = k0c::par_exec::run_parallel_jit(
+                    let st = k0c::par_exec::run_parallel_batch_jit(
                         buf.as_fn(),
+                        batch_buf.as_ref().map(|b| b.as_batch_fn()),
                         &init_mem,
                         Some(&arena),
                         arg0,

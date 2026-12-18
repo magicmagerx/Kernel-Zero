@@ -15,4 +15,5 @@ import Formal.Dag
 import Formal.ArenaSearch
 import Formal.DivModOpt
 import Formal.RegAllocMem2Reg
+import Formal.LoopUnrollFusion
 import Formal.Examples

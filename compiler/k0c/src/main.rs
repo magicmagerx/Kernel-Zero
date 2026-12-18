@@ -629,6 +629,60 @@ fn cmd_test_golden() -> Result<(), String> {
             oracle_val: 0,
             expected: Some((Eff::Pure, Ty::Nat, 30000000, vec![], 0)),
         },
+        GoldenCase {
+            name: "unroll4_N0",
+            wire: r"^ #0 #0 + a + & a #1 #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 0, vec![], 0)),
+        },
+        GoldenCase {
+            name: "unroll4_N1",
+            wire: r"^ #1 #0 + a + & a #1 #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 3, vec![], 0)),
+        },
+        GoldenCase {
+            name: "unroll4_N2",
+            wire: r"^ #2 #0 + a + & a #1 #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 7, vec![], 0)),
+        },
+        GoldenCase {
+            name: "unroll4_N3",
+            wire: r"^ #3 #0 + a + & a #1 #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 11, vec![], 0)),
+        },
+        GoldenCase {
+            name: "unroll4_N4",
+            wire: r"^ #4 #0 + a + & a #1 #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 15, vec![], 0)),
+        },
+        GoldenCase {
+            name: "unroll4_N5",
+            wire: r"^ #5 #0 + a + & a #1 #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 19, vec![], 0)),
+        },
+        GoldenCase {
+            name: "unroll4_N7",
+            wire: r"^ #7 #0 + a + & a #1 #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 27, vec![], 0)),
+        },
+        GoldenCase {
+            name: "unroll4_N16",
+            wire: r"^ #16 #0 + a + & a #1 #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 63, vec![], 0)),
+        },
+        GoldenCase {
+            name: "unroll4_N100",
+            wire: r"^ #100 #0 + a + & a #1 #3",
+            oracle_val: 0,
+            expected: Some((Eff::Pure, Ty::Nat, 399, vec![], 0)),
+        },
     ];
 
     for c in cases {
@@ -1503,6 +1557,7 @@ extern "win64" fn daemon_recv(ctx: *mut u64, _ch: u64) -> u64 {
 
 struct CachedKernel {
     buf: JitBuffer,
+    batch_buf: Option<JitBuffer>,
     mem: Vec<u64>,
     vm_mem: [u64; 256],
     expr: Option<Expr>,
@@ -1713,6 +1768,7 @@ fn cmd_daemon() -> Result<(), String> {
                                 name.to_string(),
                                 CachedKernel {
                                     buf,
+                                    batch_buf: None,
                                     mem: vec![0u64; 256],
                                     vm_mem: [0u64; 256],
                                     expr: Some(expr),
@@ -1764,6 +1820,7 @@ fn cmd_daemon() -> Result<(), String> {
                                 name.to_string(),
                                 CachedKernel {
                                     buf,
+                                    batch_buf: None,
                                     mem: vec![0u64; 256],
                                     vm_mem: [0u64; 256],
                                     expr: Some(expr),
@@ -1824,6 +1881,7 @@ fn cmd_daemon() -> Result<(), String> {
                                     name.to_string(),
                                     CachedKernel {
                                         buf,
+                                        batch_buf: None,
                                         mem: vec![0u64; 256 * n_nodes],
                                         vm_mem: [0u64; 256],
                                         expr: None,
@@ -1878,6 +1936,7 @@ fn cmd_daemon() -> Result<(), String> {
                                     name.to_string(),
                                     CachedKernel {
                                         buf,
+                                        batch_buf: None,
                                         mem: vec![0u64; 256 * n_stages],
                                         vm_mem: [0u64; 256],
                                         expr: None,
@@ -2049,10 +2108,20 @@ fn cmd_daemon() -> Result<(), String> {
                     let threads = rparts[2].parse::<usize>().unwrap_or(1);
                     let total_calls = rparts[3].parse::<u64>().unwrap_or(0);
                     let arg0 = rparts[4].parse::<u64>().unwrap_or(0);
-                    if let Some(k) = cache.get(name) {
+                    if let Some(k) = cache.get_mut(name) {
                         if k.callable_eff == Eff::Agent {
                             writeln!(out, "ERR par_requires_no_io").ok();
                         } else {
+                            if k.batch_buf.is_none() {
+                                if let Some(ref expr) = k.expr {
+                                    let opt_expr = optimize(expr);
+                                    if let Ok(b_bytes) = jit_x64::compile_batch_x64(&opt_expr) {
+                                        if let Ok(bb) = JitBuffer::from_bytes(&b_bytes) {
+                                            k.batch_buf = Some(bb);
+                                        }
+                                    }
+                                }
+                            }
                             let mut init_mem = [0u64; 256];
                             let n_copy = k.mem.len().min(256);
                             init_mem[..n_copy].copy_from_slice(&k.mem[..n_copy]);
@@ -2061,8 +2130,9 @@ fn cmd_daemon() -> Result<(), String> {
                             } else {
                                 None
                             };
-                            let st = par_exec::run_parallel_jit(
+                            let st = par_exec::run_parallel_batch_jit(
                                 k.buf.as_fn(),
+                                k.batch_buf.as_ref().map(|b| b.as_batch_fn()),
                                 &init_mem,
                                 init_arena,
                                 arg0,
@@ -2108,6 +2178,11 @@ fn cmd_daemon() -> Result<(), String> {
 }
 
 fn cmd_codegen_stats() -> Result<(), String> {
+    let forced_expr = parse_expr(r"\N0 ^ #10000000 #0 + a + & a #1 #3")?;
+    let forced_opt = optimize(&forced_expr);
+    let (f_bytes, f_spills) = jit_x64::jit_codegen_stats(&forced_opt)?;
+    println!("CODEGEN_STATS kernel=forcedLoop10m x64_bytes={f_bytes} spills={f_spills}");
+
     for (pack, kname) in [
         ("libs/k0_color.k0lib", "color_hsv_to_rgb"),
         ("libs/k0_shapes2d.k0lib", "shape2d_point_in_poly"),
@@ -2139,6 +2214,10 @@ fn cmd_codegen_stats() -> Result<(), String> {
 fn main() {
     let args: Vec<String> = env::args().collect();
     let res = match args.get(1).map(|s| s.as_str()) {
+        Some("--version") | Some("-V") => {
+            println!("k0c {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
         Some("check") => args
             .get(2)
             .ok_or_else(|| "usage: k0c check <expr>".to_string())

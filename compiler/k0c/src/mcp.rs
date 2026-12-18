@@ -6,10 +6,10 @@ use std::time::Instant;
 use crate::ast::Eff;
 use crate::diag::{check_file, check_source_str, rev_hex16};
 use crate::host_rt::{native_emit, native_recv, NativeHostRt};
-use crate::jit_x64::{compile_to_bytes, HostVTable, JitBuffer};
+use crate::jit_x64::{compile_batch_x64, compile_to_bytes, HostVTable, JitBuffer};
 use crate::json::{parse_json, Json};
 use crate::opt::optimize;
-use crate::par_exec::run_parallel_jit;
+use crate::par_exec::run_parallel_batch_jit;
 use crate::patch::apply_patch;
 use crate::pe_x64::emit_pe32_plus_exe;
 use crate::source::load_any_program;
@@ -326,6 +326,9 @@ fn handle_tool_call(root: &Path, name: &str, args: &Json) -> Result<Json, String
             let opt = optimize(&prog.nodes[0]);
             let bytes = compile_to_bytes(&opt)?;
             let buf = JitBuffer::from_bytes(&bytes)?;
+            let batch_buf = compile_batch_x64(&opt)
+                .ok()
+                .and_then(|b| JitBuffer::from_bytes(&b).ok());
             let mut init_mem = [0u64; 256];
             for &(slot, val) in &prog.init_mem {
                 if slot < 256 {
@@ -336,7 +339,15 @@ fn handle_tool_call(root: &Path, name: &str, args: &Json) -> Result<Json, String
                 .map(|v| v.get())
                 .unwrap_or(1)
                 .max(1);
-            let st = run_parallel_jit(buf.as_fn(), &init_mem, None, arg, threads, calls);
+            let st = run_parallel_batch_jit(
+                buf.as_fn(),
+                batch_buf.as_ref().map(|b| b.as_batch_fn()),
+                &init_mem,
+                None,
+                arg,
+                threads,
+                calls,
+            );
             let elapsed_ms = (st.elapsed_ns as f64) / 1_000_000.0;
             let mops = if st.elapsed_ns > 0 {
                 (st.total_calls as f64) * 1000.0 / (st.elapsed_ns as f64)
@@ -480,7 +491,7 @@ pub fn run_mcp_server(root_dir: &Path) -> Result<(), String> {
                             "serverInfo",
                             Json::obj(vec![
                                 ("name", Json::Str("kern0-mcp".to_string())),
-                                ("version", Json::Str("3.1.0".to_string())),
+                                ("version", Json::Str("3.3.0".to_string())),
                             ]),
                         ),
                     ]),
