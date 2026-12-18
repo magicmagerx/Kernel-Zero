@@ -3,11 +3,14 @@ use std::path::Path;
 use std::time::Instant;
 
 use k0c::dag::compile_dag_to_bytes;
+use k0c::diag::{check_file, explain_code, fix_file};
 use k0c::host_rt::{native_emit, native_recv, HostCapabilities, NativeHostRt};
 use k0c::jit_arm64::compile_to_arm64_bytes;
 use k0c::jit_x64::{compile_to_bytes, HostVTable, JitBuffer};
 use k0c::libpack::fnv1a64;
+use k0c::mcp::run_mcp_server;
 use k0c::opt::optimize;
+use k0c::patch::apply_patch;
 use k0c::pe_x64::emit_pe32_plus_exe;
 use k0c::source::{load_k0_source, load_any_program, save_k0b_program};
 use k0c::win_ui::{run_ui_headless, run_ui_window};
@@ -164,10 +167,98 @@ fn cmd_run(file: &str, arg0: u64, iters: u64, caps: HostCapabilities) -> Result<
 fn main() {
     let args: Vec<String> = env::args().collect();
     let res = match args.get(1).map(|s| s.as_str()) {
-        Some("check") => args
+        Some("check") => {
+            let mut json_mode = false;
+            let mut fix_mode = false;
+            let mut file: Option<String> = None;
+            for arg in args.iter().skip(2) {
+                match arg.as_str() {
+                    "--json" => json_mode = true,
+                    "--fix" => fix_mode = true,
+                    other if file.is_none() => file = Some(other.to_string()),
+                    other => return_err(format!("unexpected argument '{other}'")),
+                }
+            }
+            let Some(f) = file else {
+                eprintln!("error: usage: k0 check [--json] [--fix] <file.k0|.k0b>");
+                std::process::exit(1);
+            };
+            if fix_mode {
+                match fix_file(Path::new(&f)) {
+                    Ok((fixed, rep)) => {
+                        if json_mode {
+                            println!("{}", rep.to_json().encode());
+                        } else if fixed {
+                            println!("FIXED {f} (rev={})", rep.revision);
+                        } else if rep.ok {
+                            println!("OK {f} (no fix needed, rev={})", rep.revision);
+                        } else {
+                            for d in &rep.diagnostics {
+                                eprintln!("{} [{}]: {}", d.code, d.class, d.message);
+                            }
+                        }
+                        if rep.ok { Ok(()) } else { std::process::exit(1) }
+                    }
+                    Err(e) => Err(e),
+                }
+            } else if json_mode {
+                match check_file(Path::new(&f)) {
+                    Ok(rep) => {
+                        println!("{}", rep.to_json().encode());
+                        if rep.ok { Ok(()) } else { std::process::exit(1) }
+                    }
+                    Err(e) => Err(e),
+                }
+            } else {
+                cmd_check(&f)
+            }
+        }
+        Some("explain") => args
             .get(2)
-            .ok_or_else(|| "usage: k0 check <file.k0|.k0b>".to_string())
-            .and_then(|f| cmd_check(f)),
+            .ok_or_else(|| "usage: k0 explain <K0001..K0008>".to_string())
+            .and_then(|code| explain_code(code).map(|msg| println!("{msg}"))),
+        Some("patch") => {
+            let mut file: Option<String> = None;
+            let mut rev: Option<String> = None;
+            let mut start: Option<usize> = None;
+            let mut end: Option<usize> = None;
+            let mut text: Option<String> = None;
+            let mut i = 2usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--rev" => { rev = args.get(i + 1).cloned(); i += 2; }
+                    "--start" => { start = args.get(i + 1).and_then(|s| s.parse().ok()); i += 2; }
+                    "--end" => { end = args.get(i + 1).and_then(|s| s.parse().ok()); i += 2; }
+                    "--text" => { text = args.get(i + 1).cloned(); i += 2; }
+                    other if file.is_none() => { file = Some(other.to_string()); i += 1; }
+                    other => {
+                        eprintln!("error: unexpected argument '{other}'");
+                        std::process::exit(1);
+                    }
+                }
+            }
+            match (file, rev, start, end, text) {
+                (Some(f), Some(r), Some(s), Some(e), Some(t)) => {
+                    match apply_patch(Path::new(&f), &r, s, e, &t) {
+                        Ok(out) => {
+                            println!("{}", out.encode());
+                            let ok = matches!(out.get("ok"), Some(k0c::json::Json::Bool(true)));
+                            if ok { Ok(()) } else { std::process::exit(1) }
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+                _ => Err("usage: k0 patch <file.k0> --rev <hex16> --start <line> --end <line> --text <replacement>".to_string()),
+            }
+        }
+        Some("mcp") => {
+            let root = args.get(2).map(Path::new).unwrap_or_else(|| Path::new("."));
+            run_mcp_server(root)
+        }
+        Some("init") => {
+            let dir = args.get(2).map(Path::new).unwrap_or_else(|| Path::new("."));
+            cmd_init(dir)
+        }
         Some("build") => {
             let file = args.get(2).ok_or_else(|| "usage: k0 build <file.k0> -o <out.k0b>".to_string());
             let out = if args.get(3).map(|s| s.as_str()) == Some("-o") {
@@ -407,11 +498,46 @@ fn main() {
                 }),
             }
         }
-        _ => Err("usage: k0 <run|check|build|emit-exe|disasm|bench-par> ...".to_string()),
+        _ => Err("usage: k0 <run|check|explain|patch|mcp|init|build|emit-exe|disasm|bench-par> ...".to_string()),
     };
 
     if let Err(e) = res {
         eprintln!("error: {e}");
         std::process::exit(1);
     }
+}
+
+fn return_err(msg: String) -> ! {
+    eprintln!("error: {msg}");
+    std::process::exit(1);
+}
+
+fn cmd_init(dir: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("create dir '{}': {e}", dir.display()))?;
+    let mcp_path = dir.join(".mcp.json");
+    if !mcp_path.exists() {
+        let mcp_json = "{\n  \"mcpServers\": {\n    \"kern0\": {\n      \"command\": \"k0\",\n      \"args\": [\"mcp\", \".\"]\n    }\n  }\n}\n";
+        std::fs::write(&mcp_path, mcp_json)
+            .map_err(|e| format!("write '{}': {e}", mcp_path.display()))?;
+    }
+    let agents_path = dir.join("AGENTS.md");
+    let kern0_section = "# Kern0 (`K0`) Agent Workflow\n\n- Use `k0_open`, `k0_search_stdlib`, `k0_check`, `k0_patch`, `k0_run`, `k0_bench_par`, and `k0_emit_exe` via the `kern0` MCP server.\n- Syntax: Polish prefix (`\\N0 + a #1`, `a..d` = `@0..@3`), `use libs/<pack>.k0lib`, `@kernel_name`.\n- Always run `k0_check` / `k0_patch` with the latest 16-hex `revision` from `k0_open`.\n";
+    if !agents_path.exists() {
+        std::fs::write(&agents_path, kern0_section)
+            .map_err(|e| format!("write '{}': {e}", agents_path.display()))?;
+    } else {
+        let existing = std::fs::read_to_string(&agents_path).unwrap_or_default();
+        if !existing.contains("Kern0") {
+            let mut combined = existing;
+            if !combined.ends_with('\n') {
+                combined.push('\n');
+            }
+            combined.push('\n');
+            combined.push_str(kern0_section);
+            std::fs::write(&agents_path, combined)
+                .map_err(|e| format!("update '{}': {e}", agents_path.display()))?;
+        }
+    }
+    println!("INIT_OK dir={} (.mcp.json + AGENTS.md)", dir.display());
+    Ok(())
 }

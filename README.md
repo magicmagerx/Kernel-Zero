@@ -36,25 +36,39 @@ All benchmarks below were measured on the same Windows x64 machine (`gcc -O3 -ma
 
 ---
 
-## Quickstart (Terminal)
+## Quickstart (Terminal & AI Agents via MCP)
 
 ```powershell
-# 1. Build compiler (k0c) & standalone runtime (k0) — zero external Rust crates
+# 1. One-line local install (Windows PowerShell) — installs k0, k0c, and 45 .k0lib packs
+.\install.ps1
+
+# 2. Initialize any project for AI coding agents (writes .mcp.json + AGENTS.md)
+k0 init .
+k0 mcp .
+```
+
+```powershell
+# Build from source (zero external Rust crates)
 cargo build --release --manifest-path compiler\k0c\Cargo.toml
 
-# 2. Verify compiler & all 45 stdlib packs (31/31 goldens, 281/281 x86-64 == ARM64 parity)
+# Verify compiler & all 45 stdlib packs (31/31 goldens, 281/281 x86-64 == ARM64 parity)
 .\compiler\k0c\target\release\k0c.exe test-golden
 .\compiler\k0c\target\release\k0c.exe test-arm64
 
-# 3. Run the included demos on x86-64 silicon
+# Structured diagnostics, auto-fix & atomic patching
+.\compiler\k0c\target\release\k0.exe check --json examples\quant_risk.k0
+.\compiler\k0c\target\release\k0.exe check --fix examples\quant_risk.k0
+.\compiler\k0c\target\release\k0.exe explain K0002
+
+# Run the included demos on x86-64 silicon
 .\compiler\k0c\target\release\k0.exe run examples\quant_risk.k0
 .\compiler\k0c\target\release\k0.exe run --ui --hd examples\visual_studio_3d.k0
 .\compiler\k0c\target\release\k0.exe run --ui --hd --allow-audio examples\cyber_pong_3d_game.k0
 
-# 4. (Optional) Verify all 15 Lean 4 theorems (zero sorry)
+# (Optional) Verify all 15 Lean 4 theorems (zero sorry)
 cd formal
 lake build
 cd ..
 ```
 
-See [`specs/k0_ai_manual.md`](specs/k0_ai_manual.md) for the full terminal CLI reference and [`specs/k0_stdlib_index.md`](specs/k0_stdlib_index.md) for all `45` packs (`281` kernels).
+See [`integrations/mcp.json`](integrations/mcp.json) for Claude Code / Cursor / VS Code / Codex / Gemini CLI setup, [`specs/k0_ai_manual.md`](specs/k0_ai_manual.md) for the full CLI reference, and [`specs/k0_stdlib_index.md`](specs/k0_stdlib_index.md) for all `45` packs (`281` kernels).

@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "kern0": {
+      "command": "k0",
+      "args": ["mcp", "."]
+    }
+  }
+}

@@ -1807,3 +1807,29 @@ pub fn cmd_build_stdlib() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[allow(dead_code)]
+pub struct CatalogEntry {
+    pub pack: &'static str,
+    pub name: &'static str,
+    pub eff: Eff,
+    pub src: &'static str,
+    pub semantics: &'static str,
+}
+
+#[allow(dead_code)]
+pub fn stdlib_catalog() -> Vec<CatalogEntry> {
+    let mut out = Vec::with_capacity(281);
+    for pack in PACKS {
+        for k in pack.kernels {
+            out.push(CatalogEntry {
+                pack: pack.filename,
+                name: k.name,
+                eff: k.expected_eff,
+                src: k.src,
+                semantics: k.semantics,
+            });
+        }
+    }
+    out
+}

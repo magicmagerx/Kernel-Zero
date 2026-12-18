@@ -25,7 +25,31 @@ fn resolve_lib_path(base_dir: &Path, lib_arg: &str) -> PathBuf {
     if rel.exists() {
         return rel;
     }
-    PathBuf::from(lib_arg)
+    let cwd_rel = PathBuf::from(lib_arg);
+    if cwd_rel.exists() {
+        return cwd_rel;
+    }
+    if let Ok(home) = std::env::var("KERN0_HOME") {
+        let h = PathBuf::from(home).join(lib_arg);
+        if h.exists() {
+            return h;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let mut cur = exe.parent();
+        for _ in 0..5 {
+            if let Some(dir) = cur {
+                let cand = dir.join(lib_arg);
+                if cand.exists() {
+                    return cand;
+                }
+                cur = dir.parent();
+            } else {
+                break;
+            }
+        }
+    }
+    cwd_rel
 }
 
 fn expand_named_aliases(src: &str, aliases: &HashMap<String, String>) -> Result<String, String> {
@@ -550,7 +574,10 @@ pub fn load_k0_source(path: &Path) -> Result<K0Program, String> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("failed to read '{}': {e}", path.display()))?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    load_k0_source_str(&text, base_dir, &path.display().to_string())
+}
 
+pub fn load_k0_source_str(text: &str, base_dir: &Path, display_name: &str) -> Result<K0Program, String> {
     let mut lib = LibPack::default();
     let mut init_mem: Vec<(usize, u64)> = Vec::new();
     let mut is_dag = false;
@@ -567,35 +594,35 @@ pub fn load_k0_source(path: &Path) -> Result<K0Program, String> {
         if let Some(rest) = trimmed.strip_prefix("@lib ").or_else(|| trimmed.strip_prefix("use ")) {
             let p = resolve_lib_path(base_dir, rest.trim());
             let pack = LibPack::load_from_file(&p)
-                .map_err(|e| format!("{}:{}: {e}", path.display(), lineno + 1))?;
+                .map_err(|e| format!("{display_name}:{}: {e}", lineno + 1))?;
             lib.entries.extend(pack.entries);
         } else if let Some(rest) = trimmed.strip_prefix("@mem ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             if parts.len() != 2 {
-                return Err(format!("{}:{}: usage @mem <slot> <val>", path.display(), lineno + 1));
+                return Err(format!("{display_name}:{}: usage @mem <slot> <val>", lineno + 1));
             }
             let slot = parts[0]
                 .parse::<usize>()
-                .map_err(|e| format!("{}:{}: invalid slot: {e}", path.display(), lineno + 1))?;
+                .map_err(|e| format!("{display_name}:{}: invalid slot: {e}", lineno + 1))?;
             let val = parts[1]
                 .parse::<u64>()
-                .map_err(|e| format!("{}:{}: invalid val: {e}", path.display(), lineno + 1))?;
+                .map_err(|e| format!("{display_name}:{}: invalid val: {e}", lineno + 1))?;
             init_mem.push((slot, val));
         } else if let Some(rest) = trimmed.strip_prefix("str_def ") {
             let no_semi = rest.trim_end_matches(';').trim();
             let (lhs, rhs) = no_semi
                 .split_once('=')
-                .ok_or_else(|| format!("{}:{}: usage str_def NAME @ <idx> = \"TEXT\";", path.display(), lineno + 1))?;
+                .ok_or_else(|| format!("{display_name}:{}: usage str_def NAME @ <idx> = \"TEXT\";", lineno + 1))?;
             let (name_part, idx_part) = lhs
                 .split_once('@')
-                .ok_or_else(|| format!("{}:{}: missing '@' in str_def", path.display(), lineno + 1))?;
+                .ok_or_else(|| format!("{display_name}:{}: missing '@' in str_def", lineno + 1))?;
             let name = name_part.trim();
             let arena_idx = idx_part
                 .trim()
                 .parse::<usize>()
-                .map_err(|e| format!("{}:{}: invalid arena index: {e}", path.display(), lineno + 1))?;
+                .map_err(|e| format!("{display_name}:{}: invalid arena index: {e}", lineno + 1))?;
             let bytes = parse_escaped_string(rhs)
-                .map_err(|e| format!("{}:{}: {e}", path.display(), lineno + 1))?;
+                .map_err(|e| format!("{display_name}:{}: {e}", lineno + 1))?;
             consts.insert(format!("{name}_IDX"), arena_idx as u64);
             consts.insert(format!("{name}_LEN"), bytes.len() as u64);
             str_stores.extend(pack_cstr_words(arena_idx, &bytes));
@@ -605,7 +632,7 @@ pub fn load_k0_source(path: &Path) -> Result<K0Program, String> {
             && !trimmed[1..].chars().next().is_some_and(|c| c.is_ascii_digit())
             && !trimmed.starts_with("@init_strings")
         {
-            return Err(format!("{}:{}: unknown directive '{trimmed}'", path.display(), lineno + 1));
+            return Err(format!("{display_name}:{}: unknown directive '{trimmed}'", lineno + 1));
         } else {
             body_lines.push(trimmed.to_string());
         }
@@ -613,7 +640,7 @@ pub fn load_k0_source(path: &Path) -> Result<K0Program, String> {
 
     let raw_body = body_lines.join(" ");
     if raw_body.trim().is_empty() {
-        return Err(format!("{}: empty program body", path.display()));
+        return Err(format!("{display_name}: empty program body"));
     }
     let mut aliases: HashMap<String, String> = HashMap::new();
     for e in &lib.entries {
