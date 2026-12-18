@@ -1,4 +1,6 @@
+#[cfg(any(windows, target_os = "linux"))]
 use std::ffi::c_void;
+#[cfg(any(windows, target_os = "linux"))]
 use std::ptr;
 
 use crate::ast::{Event, Expr};
@@ -7,21 +9,52 @@ use crate::ast::{Event, Expr};
 pub struct HostVTable {
     pub ctx: *mut u64,
     pub mem: *mut u64,
-    pub emit_fn: extern "win64" fn(ctx: *mut u64, ch: u64, payload: u64) -> u64,
-    pub recv_fn: extern "win64" fn(ctx: *mut u64, ch: u64) -> u64,
+    pub emit_fn: HostEmitFn,
+    pub recv_fn: HostRecvFn,
     pub arena: *mut u64,
 }
 
+#[cfg(target_arch = "x86_64")]
+pub type HostEmitFn = extern "win64" fn(ctx: *mut u64, ch: u64, payload: u64) -> u64;
+#[cfg(not(target_arch = "x86_64"))]
+pub type HostEmitFn = extern "C" fn(ctx: *mut u64, ch: u64, payload: u64) -> u64;
+#[cfg(target_arch = "x86_64")]
+pub type HostRecvFn = extern "win64" fn(ctx: *mut u64, ch: u64) -> u64;
+#[cfg(not(target_arch = "x86_64"))]
+pub type HostRecvFn = extern "C" fn(ctx: *mut u64, ch: u64) -> u64;
+
+#[cfg(target_arch = "x86_64")]
 pub type K0JitFn = unsafe extern "win64" fn(arg0: u64, vtable: *mut HostVTable) -> u64;
+#[cfg(not(target_arch = "x86_64"))]
+pub type K0JitFn = unsafe extern "C" fn(arg0: u64, vtable: *mut HostVTable) -> u64;
+#[cfg(target_arch = "x86_64")]
 pub type K0BatchFn =
     unsafe extern "win64" fn(arg0: u64, vtable: *mut HostVTable, iters: u64, out_chk: *mut u64) -> u64;
+#[cfg(not(target_arch = "x86_64"))]
+pub type K0BatchFn =
+    unsafe extern "C" fn(arg0: u64, vtable: *mut HostVTable, iters: u64, out_chk: *mut u64) -> u64;
 
+macro_rules! jit_callback {
+    ($vis:vis fn $name:ident($($arg:ident: $arg_ty:ty),*) -> $ret:ty $body:block) => {
+        #[cfg(target_arch = "x86_64")]
+        $vis extern "win64" fn $name($($arg: $arg_ty),*) -> $ret $body
+        #[cfg(not(target_arch = "x86_64"))]
+        $vis extern "C" fn $name($($arg: $arg_ty),*) -> $ret $body
+    };
+}
+
+#[cfg(windows)]
 const MEM_COMMIT: u32 = 0x1000;
+#[cfg(windows)]
 const MEM_RESERVE: u32 = 0x2000;
+#[cfg(windows)]
 const MEM_RELEASE: u32 = 0x8000;
+#[cfg(windows)]
 const PAGE_READWRITE: u32 = 0x04;
+#[cfg(windows)]
 const PAGE_EXECUTE_READ: u32 = 0x20;
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn VirtualAlloc(
@@ -41,6 +74,8 @@ extern "system" {
 
 pub struct JitBuffer {
     ptr: *mut u8,
+    #[cfg(target_os = "linux")]
+    len: usize,
 }
 
 impl JitBuffer {
@@ -48,6 +83,7 @@ impl JitBuffer {
         if bytes.is_empty() {
             return Err("cannot allocate empty JIT buffer".to_string());
         }
+        #[cfg(windows)]
         unsafe {
             let ptr = VirtualAlloc(
                 ptr::null_mut(),
@@ -68,6 +104,56 @@ impl JitBuffer {
             }
             Ok(Self { ptr })
         }
+
+        #[cfg(target_os = "linux")]
+        unsafe {
+            const PROT_READ: i32 = 0x1;
+            const PROT_WRITE: i32 = 0x2;
+            const PROT_EXEC: i32 = 0x4;
+            const MAP_PRIVATE: i32 = 0x02;
+            const MAP_ANONYMOUS: i32 = 0x20;
+            extern "C" {
+                fn mmap(
+                    addr: *mut c_void,
+                    length: usize,
+                    prot: i32,
+                    flags: i32,
+                    fd: i32,
+                    offset: isize,
+                ) -> *mut c_void;
+                fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+                fn munmap(addr: *mut c_void, len: usize) -> i32;
+            }
+
+            let len = bytes.len();
+            let ptr = mmap(
+                ptr::null_mut(),
+                len,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            );
+            if ptr as isize == -1 {
+                return Err(format!("mmap failed: {}", std::io::Error::last_os_error()));
+            }
+            ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast(), len);
+            if mprotect(ptr, len, PROT_READ | PROT_EXEC) != 0 {
+                let error = std::io::Error::last_os_error();
+                munmap(ptr, len);
+                return Err(format!("mprotect(PROT_READ|PROT_EXEC) failed: {error}"));
+            }
+            Ok(Self {
+                ptr: ptr.cast(),
+                len,
+            })
+        }
+
+        #[cfg(not(any(windows, target_os = "linux")))]
+        {
+            let _ = bytes;
+            Err("JIT memory is supported on Windows and Linux only".to_string())
+        }
     }
 
     pub fn as_fn(&self) -> K0JitFn {
@@ -82,8 +168,16 @@ impl JitBuffer {
 impl Drop for JitBuffer {
     fn drop(&mut self) {
         if !self.ptr.is_null() {
+            #[cfg(windows)]
             unsafe {
                 VirtualFree(self.ptr as *mut c_void, 0, MEM_RELEASE);
+            }
+            #[cfg(target_os = "linux")]
+            unsafe {
+                extern "C" {
+                    fn munmap(addr: *mut c_void, len: usize) -> i32;
+                }
+                munmap(self.ptr.cast(), self.len);
             }
         }
     }
@@ -94,7 +188,7 @@ pub struct JitCtx {
     pub oracle_val: u64,
 }
 
-pub extern "win64" fn host_emit_collect(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
+jit_callback!(pub fn host_emit_collect(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
     unsafe {
         let jctx = &mut *(ctx as *mut JitCtx);
         jctx.events.push(Event::Emit {
@@ -103,9 +197,9 @@ pub extern "win64" fn host_emit_collect(ctx: *mut u64, ch: u64, payload: u64) ->
         });
     }
     payload
-}
+});
 
-pub extern "win64" fn host_recv_collect(ctx: *mut u64, ch: u64) -> u64 {
+jit_callback!(pub fn host_recv_collect(ctx: *mut u64, ch: u64) -> u64 {
     unsafe {
         let jctx = &mut *(ctx as *mut JitCtx);
         let v = jctx.oracle_val;
@@ -115,18 +209,18 @@ pub extern "win64" fn host_recv_collect(ctx: *mut u64, ch: u64) -> u64 {
         });
         v
     }
-}
+});
 
-pub extern "win64" fn host_emit_count(ctx: *mut u64, _ch: u64, payload: u64) -> u64 {
+jit_callback!(pub fn host_emit_count(ctx: *mut u64, _ch: u64, payload: u64) -> u64 {
     unsafe {
         *ctx += 1;
     }
     payload
-}
+});
 
-pub extern "win64" fn host_recv_zero(_ctx: *mut u64, _ch: u64) -> u64 {
+ jit_callback!(pub fn host_recv_zero(_ctx: *mut u64, _ch: u64) -> u64 {
     0
-}
+});
 
 pub(crate) fn match_dot_loop(expr: &Expr) -> Option<(u64, u64, u64)> {
     let Expr::App(lam_outer, init_store) = expr else {
@@ -456,6 +550,17 @@ pub struct DagBusCfg {
     pub sink_mask: u64,
 }
 
+fn avx2_available() -> bool {
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    {
+        std::arch::is_x86_feature_detected!("avx2")
+    }
+    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
+    {
+        false
+    }
+}
+
 pub struct X64Asm {
     pub buf: Vec<u8>,
     env: Vec<EnvLoc>,
@@ -476,7 +581,7 @@ impl X64Asm {
             env: initial_env,
             reg_loop_free: true,
             mem_offset: 0,
-            enable_avx2: std::arch::is_x86_feature_detected!("avx2"),
+            enable_avx2: avx2_available(),
             dag_bus: None,
             mem_reg_map: Vec::new(),
             callee_saved_rsi_rdi: false,
@@ -2050,7 +2155,7 @@ pub fn compile_to_bytes(expr: &Expr) -> Result<Vec<u8>, String> {
 
 #[allow(dead_code)]
 pub fn compile_to_bytes_tree(expr: &Expr) -> Result<Vec<u8>, String> {
-    compile_to_bytes_impl(expr, std::arch::is_x86_feature_detected!("avx2")).map(|(b, _)| b)
+    compile_to_bytes_impl(expr, avx2_available()).map(|(b, _)| b)
 }
 
 pub fn compile_to_bytes_scalar(expr: &Expr) -> Result<Vec<u8>, String> {
@@ -2113,7 +2218,7 @@ fn has_dynamic_div_mod(e: &Expr) -> bool {
 
 #[allow(dead_code)]
 pub fn jit_codegen_stats(expr: &Expr) -> Result<(usize, usize), String> {
-    compile_to_bytes_impl(expr, std::arch::is_x86_feature_detected!("avx2"))
+    compile_to_bytes_impl(expr, avx2_available())
         .map(|(b, spills)| (b.len(), spills))
 }
 
@@ -2122,7 +2227,7 @@ pub fn jit_codegen_stats(expr: &Expr) -> Result<(usize, usize), String> {
 /// Emits callee-saved prologue/epilogue and base pointer pinning once per batch,
 /// loops inline via macro-fused `dec/jnz`, and applies cost-gated 4x unrolling on eligible kernels.
 pub fn compile_batch_x64(expr: &Expr) -> Result<Vec<u8>, String> {
-    let enable_avx2 = std::arch::is_x86_feature_detected!("avx2");
+    let enable_avx2 = avx2_available();
     let (body, initial_env) = match expr {
         Expr::Lam(_, _, b) => (b.as_ref(), vec![EnvLoc::RegR14]),
         other => (other, Vec::new()),

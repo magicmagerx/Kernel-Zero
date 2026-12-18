@@ -467,6 +467,173 @@ pub fn allocate_registers(func: &SsaFunc) -> RegAllocResult {
     }
 }
 
+pub fn verify_allocation(func: &SsaFunc, alloc: &RegAllocResult) -> Result<(), String> {
+    let num_vregs = func.num_vregs as usize;
+    if alloc.locs.len() != num_vregs {
+        return Err(format!(
+            "allocation has {} locations for {num_vregs} virtual registers",
+            alloc.locs.len()
+        ));
+    }
+
+    fn check_live_set(live: &HashSet<VReg>, locs: &[Loc], at: &str) -> Result<(), String> {
+        let regs: Vec<_> = live.iter().copied().collect();
+        for (i, &u) in regs.iter().enumerate() {
+            let u_loc = *locs
+                .get(u.0 as usize)
+                .ok_or_else(|| format!("{at}: missing location for v{}", u.0))?;
+            for &v in &regs[i + 1..] {
+                let v_loc = *locs
+                    .get(v.0 as usize)
+                    .ok_or_else(|| format!("{at}: missing location for v{}", v.0))?;
+                if u != v && u_loc == v_loc {
+                    return Err(format!(
+                        "{at}: simultaneously live v{} and v{} share {u_loc:?}",
+                        u.0, v.0
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn term_uses(term: &Terminator) -> HashSet<VReg> {
+        let mut uses = HashSet::new();
+        match term {
+            Terminator::Jump { args, .. } => uses.extend(args.iter().copied()),
+            Terminator::BranchIf {
+                lhs,
+                rhs,
+                then_args,
+                else_args,
+                ..
+            } => {
+                uses.insert(*lhs);
+                if let Operand::Reg(v) = rhs {
+                    uses.insert(*v);
+                }
+                uses.extend(then_args.iter().copied());
+                uses.extend(else_args.iter().copied());
+            }
+            Terminator::Ret(v) => {
+                uses.insert(*v);
+            }
+        }
+        uses
+    }
+
+    let num_blocks = func.blocks.len();
+    let mut block_use = vec![HashSet::new(); num_blocks];
+    let mut block_def = vec![HashSet::new(); num_blocks];
+    for (bi, bb) in func.blocks.iter().enumerate() {
+        if bi == 0 {
+            if let Some(arg0) = func.entry_arg0 {
+                block_def[bi].insert(arg0);
+            }
+        }
+        block_def[bi].extend(bb.params.iter().copied());
+        for inst in &bb.insts {
+            visit_inst_uses(inst, |u| {
+                if !block_def[bi].contains(&u) {
+                    block_use[bi].insert(u);
+                }
+            });
+            if let Some(dst) = inst_dst(inst) {
+                block_def[bi].insert(dst);
+            }
+        }
+        for u in term_uses(&bb.term) {
+            if !block_def[bi].contains(&u) {
+                block_use[bi].insert(u);
+            }
+        }
+    }
+
+    let mut live_in = vec![HashSet::new(); num_blocks];
+    let mut live_out = vec![HashSet::new(); num_blocks];
+    loop {
+        let mut changed = false;
+        for bi in (0..num_blocks).rev() {
+            let mut out = HashSet::new();
+            for succ in term_succs(&func.blocks[bi].term) {
+                let succ_live = live_in
+                    .get(succ.0 as usize)
+                    .ok_or_else(|| format!("block {} has invalid successor {}", bi, succ.0))?;
+                out.extend(succ_live);
+            }
+            let mut input = block_use[bi].clone();
+            input.extend(out.difference(&block_def[bi]).copied());
+            if out != live_out[bi] || input != live_in[bi] {
+                live_out[bi] = out;
+                live_in[bi] = input;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+
+    for bi in 0..num_blocks {
+        check_live_set(&live_in[bi], &alloc.locs, &format!("block {bi} entry"))?;
+        check_live_set(&live_out[bi], &alloc.locs, &format!("block {bi} exit"))?;
+
+        let bb = &func.blocks[bi];
+        let mut live = live_out[bi].clone();
+        live.extend(term_uses(&bb.term));
+        check_live_set(&live, &alloc.locs, &format!("block {bi} terminator"))?;
+
+        for inst in bb.insts.iter().rev() {
+            let after = live.clone();
+            if let Some(dst) = inst_dst(inst) {
+                live.remove(&dst);
+            }
+            visit_inst_uses(inst, |u| {
+                live.insert(u);
+            });
+            check_live_set(&live, &alloc.locs, &format!("block {bi} instruction input"))?;
+            check_live_set(&after, &alloc.locs, &format!("block {bi} instruction output"))?;
+
+            let clobber_mask = match inst {
+                SsaInst::DivMod { rhs, .. } => {
+                    let is_simple_imm = match rhs {
+                        Operand::Imm32(d) => {
+                            let du = *d as u64;
+                            du == 0 || du == 1 || du.is_power_of_two()
+                        }
+                        Operand::Reg(_) => false,
+                    };
+                    if is_simple_imm {
+                        0
+                    } else {
+                        (1 << PHYS_RAX) | (1 << PHYS_RCX) | (1 << PHYS_RDX) | (1 << PHYS_R9)
+                    }
+                }
+                SsaInst::BinOp {
+                    op: crate::ssa::BinOpKind::Shr,
+                    rhs: Operand::Reg(_),
+                    ..
+                } => (1 << PHYS_RAX) | (1 << PHYS_RCX),
+                _ => 0,
+            };
+            if clobber_mask != 0 {
+                for v in live.intersection(&after) {
+                    if let Some(Loc::Reg(reg)) = alloc.locs.get(v.0 as usize) {
+                        if clobber_mask & (1 << reg) != 0 {
+                            return Err(format!(
+                                "block {bi}: fixed-register instruction clobbers live v{} in r{reg}",
+                                v.0
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 fn pick_reg(avail: u16, caller: &[u8], callee: &[u8]) -> Option<u8> {
     for &r in caller {
         if (avail & (1 << r)) != 0 {
@@ -479,4 +646,80 @@ fn pick_reg(avail: u16, caller: &[u8], callee: &[u8]) -> Option<u8> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{allocate_registers, verify_allocation, Loc, PHYS_RAX};
+    use crate::ssa::{
+        BasicBlock, BinOpKind, BlockId, Operand, SsaFunc, SsaInst, Terminator, VReg, Width,
+    };
+
+    #[test]
+    fn rejects_corrupted_allocation() {
+        let func = SsaFunc {
+            blocks: vec![BasicBlock {
+                id: BlockId(0),
+                params: vec![],
+                insts: vec![
+                    SsaInst::Const {
+                        dst: VReg(0),
+                        val: 4,
+                        width: Width::W64,
+                    },
+                    SsaInst::Const {
+                        dst: VReg(1),
+                        val: 5,
+                        width: Width::W64,
+                    },
+                    SsaInst::BinOp {
+                        dst: VReg(2),
+                        op: BinOpKind::Add,
+                        lhs: VReg(0),
+                        rhs: Operand::Reg(VReg(1)),
+                        width: Width::W64,
+                    },
+                ],
+                term: Terminator::Ret(VReg(2)),
+                is_loop_header: false,
+                loop_depth: 0,
+            }],
+            num_vregs: 3,
+            entry_arg0: None,
+            uses_mem: false,
+            uses_arena: false,
+            has_calls: false,
+            has_loops: false,
+        };
+        let mut alloc = allocate_registers(&func);
+        alloc.locs[1] = alloc.locs[0];
+        assert!(verify_allocation(&func, &alloc).is_err());
+    }
+
+    #[test]
+    fn accepts_valid_allocation() {
+        let func = SsaFunc {
+            blocks: vec![BasicBlock {
+                id: BlockId(0),
+                params: vec![],
+                insts: vec![SsaInst::Const {
+                    dst: VReg(0),
+                    val: 4,
+                    width: Width::W64,
+                }],
+                term: Terminator::Ret(VReg(0)),
+                is_loop_header: false,
+                loop_depth: 0,
+            }],
+            num_vregs: 1,
+            entry_arg0: None,
+            uses_mem: false,
+            uses_arena: false,
+            has_calls: false,
+            has_loops: false,
+        };
+        let alloc = allocate_registers(&func);
+        assert_eq!(alloc.locs[0], Loc::Reg(PHYS_RAX));
+        assert_eq!(verify_allocation(&func, &alloc), Ok(()));
+    }
 }

@@ -1,10 +1,15 @@
+#[cfg(windows)]
 use std::collections::VecDeque;
+#[cfg(windows)]
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
+#[cfg(windows)]
 use std::ptr;
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
 
 use crate::host_rt::{HostCapabilities, NativeHostRt};
 use crate::jit_x64::{K0JitFn, HostVTable};
@@ -688,7 +693,16 @@ struct UiRtCtx<'a> {
     cmds: u64,
 }
 
-extern "win64" fn ui_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
+macro_rules! jit_callback {
+    ($name:ident($($arg:ident: $arg_ty:ty),*) -> $ret:ty $body:block) => {
+        #[cfg(target_arch = "x86_64")]
+        extern "win64" fn $name($($arg: $arg_ty),*) -> $ret $body
+        #[cfg(not(target_arch = "x86_64"))]
+        extern "C" fn $name($($arg: $arg_ty),*) -> $ret $body
+    };
+}
+
+jit_callback!(ui_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
     unsafe {
         let uctx = &mut *(ctx as *mut UiRtCtx);
         if ch == 20 {
@@ -699,9 +713,9 @@ extern "win64" fn ui_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
         }
     }
     payload
-}
+});
 
-extern "win64" fn ui_recv(ctx: *mut u64, ch: u64) -> u64 {
+jit_callback!(ui_recv(ctx: *mut u64, ch: u64) -> u64 {
     unsafe {
         let uctx = &*(ctx as *const UiRtCtx);
         if ch == 21 {
@@ -712,7 +726,7 @@ extern "win64" fn ui_recv(ctx: *mut u64, ch: u64) -> u64 {
             0
         }
     }
-}
+});
 
 #[inline]
 pub fn pack_input_word(btn: u64, key: u64, my: u64, mx: u64, tick: u64) -> u64 {

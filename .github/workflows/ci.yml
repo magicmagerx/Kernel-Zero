@@ -1,0 +1,36 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  x86_64:
+    name: x86_64
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release
+        run: cargo build --release --manifest-path compiler/k0c/Cargo.toml
+      - name: Test Rust crate
+        run: cargo test --manifest-path compiler/k0c/Cargo.toml
+      - name: Build stdlib
+        run: compiler/k0c/target/release/k0c build-stdlib
+      - name: Verify golden cases
+        run: compiler/k0c/target/release/k0c test-golden
+      - name: Verify ARM64 simulator parity
+        run: compiler/k0c/target/release/k0c test-arm64
+
+  arm64-native:
+    name: arm64-native
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build release
+        run: cargo build --release --manifest-path compiler/k0c/Cargo.toml
+      - name: Verify golden cases
+        run: compiler/k0c/target/release/k0c test-golden
+      - name: Verify native ARM64 parity
+        run: compiler/k0c/target/release/k0c test-arm64-native

@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use crate::ast::Expr;
 use crate::jit_x64::{magic_u64, X64Asm};
 use crate::regalloc::{
-    allocate_registers, Loc, RegAllocResult, PHYS_R11, PHYS_R12, PHYS_R13, PHYS_R15, PHYS_R9,
-    PHYS_RAX, PHYS_RCX, PHYS_RDX, PHYS_RSP,
+    allocate_registers, verify_allocation, Loc, RegAllocResult, PHYS_R11, PHYS_R12, PHYS_R13,
+    PHYS_R15, PHYS_R9, PHYS_RAX, PHYS_RCX, PHYS_RDX, PHYS_RSP,
 };
 use crate::ssa::{
     lower_to_ssa, BinOpKind, BlockId, CallTarget, CmpKind, MemAddr, MemSpace, Operand, SsaFunc,
@@ -1239,6 +1239,8 @@ pub fn compile_to_bytes_ssa_stats(expr: &Expr) -> Result<(Vec<u8>, usize, usize)
     optimize_ssa(&mut func);
     let w32_cnt = count_w32_insts(&func);
     let ra = allocate_registers(&func);
+    verify_allocation(&func, &ra)
+        .map_err(|e| format!("register allocation verification failed: {e}"))?;
 
     let mut pushed = ra.used_callee_saved.clone();
     if ra.reserve_r12_vtable && !pushed.contains(&PHYS_R12) {

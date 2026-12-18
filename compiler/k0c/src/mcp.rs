@@ -491,7 +491,7 @@ pub fn run_mcp_server(root_dir: &Path) -> Result<(), String> {
                             "serverInfo",
                             Json::obj(vec![
                                 ("name", Json::Str("kern0-mcp".to_string())),
-                                ("version", Json::Str("3.4.0".to_string())),
+                                ("version", Json::Str("3.4.1".to_string())),
                             ]),
                         ),
                     ]),

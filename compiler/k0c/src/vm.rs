@@ -36,6 +36,12 @@ pub enum Val {
     Clos(Vec<Val>, Vec<Instr>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VmError {
+    FuelExhausted,
+    InvalidProgram,
+}
+
 impl PartialEq for Instr {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
@@ -204,7 +210,8 @@ pub fn code_size(code: &[Instr]) -> usize {
 
 fn vm_exec(
     oracle: &dyn Fn(u64) -> u64,
-    fuel: usize,
+    fuel: &mut u64,
+    fuel_exhausted: &mut bool,
     env: &[Val],
     code: &[Instr],
     stk: &mut Vec<Val>,
@@ -212,18 +219,19 @@ fn vm_exec(
     arena: &mut [u64],
     log: &mut Vec<Event>,
 ) -> Option<()> {
-    if fuel == 0 {
+    if *fuel == 0 {
+        *fuel_exhausted = true;
         return None;
     }
-    let mut f = fuel;
     let mut pc = 0;
     let mut active_code: Vec<Instr> = code.to_vec();
 
     while pc < active_code.len() {
-        if f == 0 {
+        if *fuel == 0 {
+            *fuel_exhausted = true;
             return None;
         }
-        f -= 1;
+        *fuel -= 1;
         match &active_code[pc] {
             Instr::Access(i) => {
                 let idx = env.len().checked_sub(1 + *i)?;
@@ -293,7 +301,7 @@ fn vm_exec(
                 };
                 cenv.push(arg);
                 let mut sub_stk = Vec::with_capacity(4);
-                vm_exec(oracle, f, &cenv, &body, &mut sub_stk, mem, arena, log)?;
+                vm_exec(oracle, fuel, fuel_exhausted, &cenv, &body, &mut sub_stk, mem, arena, log)?;
                 if sub_stk.len() != 1 {
                     return None;
                 }
@@ -333,9 +341,14 @@ fn vm_exec(
                 sub_env.push(Val::Nat(acc));
                 let mut sub_stk = Vec::with_capacity(4);
                 for _ in 0..count {
+                    if *fuel == 0 {
+                        *fuel_exhausted = true;
+                        return None;
+                    }
+                    *fuel -= 1;
                     *sub_env.last_mut()? = Val::Nat(acc);
                     sub_stk.clear();
-                    vm_exec(oracle, f, &sub_env, body, &mut sub_stk, mem, arena, log)?;
+                    vm_exec(oracle, fuel, fuel_exhausted, &sub_env, body, &mut sub_stk, mem, arena, log)?;
                     acc = match sub_stk.as_slice() {
                         [Val::Nat(next_acc)] => *next_acc,
                         _ => return None,
@@ -474,6 +487,14 @@ fn vm_exec(
                     Val::Nat(k) => k as usize,
                     _ => return None,
                 };
+                let cost = n.max(1) as u64;
+                *fuel = match fuel.checked_sub(cost) {
+                    Some(remaining) => remaining,
+                    None => {
+                        *fuel_exhausted = true;
+                        return None;
+                    }
+                };
                 let mut acc = 0u64;
                 for i in 0..n {
                     let wv = arena.get((wb.wrapping_add(i)) & ARENA_MASK).copied().unwrap_or(0);
@@ -499,9 +520,14 @@ fn vm_exec(
                     if (acc >> 63) == 0 {
                         break;
                     }
+                    if *fuel == 0 {
+                        *fuel_exhausted = true;
+                        return None;
+                    }
+                    *fuel -= 1;
                     *sub_env.last_mut()? = Val::Nat(acc);
                     sub_stk.clear();
-                    vm_exec(oracle, f, &sub_env, body, &mut sub_stk, mem, arena, log)?;
+                    vm_exec(oracle, fuel, fuel_exhausted, &sub_env, body, &mut sub_stk, mem, arena, log)?;
                     acc = match sub_stk.as_slice() {
                         [Val::Nat(next_acc)] => *next_acc,
                         _ => return None,
@@ -522,13 +548,43 @@ pub fn run_with_mem_arena(
     mem: &mut [u64; 256],
     arena: &mut [u64],
 ) -> Option<(Val, Vec<Event>)> {
+    run_with_mem_arena_checked(fuel, code, oracle, mem, arena).ok()
+}
+
+pub fn run_with_mem_arena_checked(
+    fuel: usize,
+    code: &[Instr],
+    oracle: &dyn Fn(u64) -> u64,
+    mem: &mut [u64; 256],
+    arena: &mut [u64],
+) -> Result<(Val, Vec<Event>), VmError> {
     let mut stk = Vec::with_capacity(8);
     let mut log = Vec::new();
-    vm_exec(oracle, fuel, &[], code, &mut stk, mem, arena, &mut log)?;
+    let mut fuel = fuel as u64;
+    let mut fuel_exhausted = false;
+    if vm_exec(
+        oracle,
+        &mut fuel,
+        &mut fuel_exhausted,
+        &[],
+        code,
+        &mut stk,
+        mem,
+        arena,
+        &mut log,
+    )
+    .is_none()
+    {
+        return Err(if fuel_exhausted {
+            VmError::FuelExhausted
+        } else {
+            VmError::InvalidProgram
+        });
+    }
     if stk.len() == 1 {
-        Some((stk.pop()?, log))
+        Ok((stk.pop().ok_or(VmError::InvalidProgram)?, log))
     } else {
-        None
+        Err(VmError::InvalidProgram)
     }
 }
 
@@ -548,4 +604,45 @@ pub fn run(fuel: usize, code: &[Instr], oracle: &dyn Fn(u64) -> u64) -> Option<(
     let mut arena = vec![0u64; ARENA_LEN];
     let (v, log) = run_with_mem_arena(fuel, code, oracle, &mut mem, &mut arena)?;
     Some((v, log, mem[0]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{run_with_mem_arena_checked, Instr, VmError, ARENA_LEN};
+
+    fn run_checked(fuel: usize, code: &[Instr], arena: &mut [u64]) -> Result<(), VmError> {
+        let oracle = |_| 0;
+        let mut mem = [0; 256];
+        run_with_mem_arena_checked(fuel, code, &oracle, &mut mem, arena).map(|_| ())
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn fuelExhaustNestedLoop() {
+        let inner = vec![
+            Instr::Lit(101),
+            Instr::Lit(0),
+            Instr::Loop(vec![Instr::Access(0)]),
+        ];
+        let code = vec![Instr::Lit(1000), Instr::Lit(0), Instr::Loop(inner)];
+        assert_eq!(
+            run_checked(10_000, &code, &mut vec![0; ARENA_LEN]),
+            Err(VmError::FuelExhausted)
+        );
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn fuelExhaustArenaDot() {
+        let code = vec![
+            Instr::Lit(1000),
+            Instr::Lit(0),
+            Instr::Lit(0),
+            Instr::ArenaDot,
+        ];
+        assert_eq!(
+            run_checked(100, &code, &mut vec![0; ARENA_LEN]),
+            Err(VmError::FuelExhausted)
+        );
+    }
 }

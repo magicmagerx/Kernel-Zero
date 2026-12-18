@@ -39,6 +39,15 @@ use typecheck::typecheck;
 use vm::{code_size, compile, run as vm_run, Val};
 use wire::{decode_k0b, encode_k0b};
 
+macro_rules! jit_callback {
+    ($name:ident($($arg:ident: $arg_ty:ty),*) -> $ret:ty $body:block) => {
+        #[cfg(target_arch = "x86_64")]
+        extern "win64" fn $name($($arg: $arg_ty),*) -> $ret $body
+        #[cfg(not(target_arch = "x86_64"))]
+        extern "C" fn $name($($arg: $arg_ty),*) -> $ret $body
+    };
+}
+
 const PURE_ADD_WIRE: &str = "$ $ λN0 λN0 + @1 @0 #5 #7";
 const AGENT_DISPATCH_WIRE: &str = "λN2 ? @0 !1 #42 !2 + @0 #10";
 const RUN_AGENT_ZERO_WIRE: &str = "$ λN2 ? @0 !1 #42 !2 + @0 #10 #0";
@@ -343,7 +352,200 @@ fn cmd_test_arm64() -> Result<(), String> {
     }
 
     println!(
-        "ARM64_VERIFIED goldens={golden_pass}/{} stdlib={stdlib_pass}/{stdlib_pass} (x64 == ARM64 decoded)",
+        "ARM64_SIM_VERIFIED (arm64_sim) goldens={golden_pass}/{} stdlib={stdlib_pass}/{stdlib_pass} (x64 == ARM64 simulator)",
+        golden_wires.len()
+    );
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+fn cmd_test_arm64_native() -> Result<(), String> {
+    let golden_wires = [
+        ("pureAdd", PURE_ADD_WIRE, 0u64),
+        ("runAgentZero", RUN_AGENT_ZERO_WIRE, 0),
+        ("runAgentFive", r"$\N2?a!1+a#42!2*a#3#5", 0),
+        ("pureLoopSum", r"^ #10 #0 + @0 #3", 0),
+        ("agentThermostat(0)", AGENT_THERMOSTAT_WIRE, 0),
+        ("agentThermostat(7)", AGENT_THERMOSTAT_WIRE, 7),
+        ("stateCounter", STATE_COUNTER_WIRE, 0),
+        ("quantScore(x=7)", QUANT_SCORE_WIRE, 0),
+        ("bitMaskEq(x=13)", BIT_MASK_EQ_WIRE, 0),
+        ("shrOverflow(100>>64)", SHR_OVERFLOW_WIRE, 0),
+        ("clampDense(300,0,255)", CLAMP_DENSE_WIRE, 0),
+        ("gateDense(10,8,99,0)", GATE_DENSE_WIRE, 0),
+        ("accumDense(0,42)", ACCUM_DENSE_WIRE, 0),
+        ("dotDense(2,0,16=>26)", DOT_SETUP_DENSE_WIRE, 0),
+        ("dotAvx64Bit(4,0,16)", r"$\N1 $\N1 K#4#0#16 ]#16#3 ]#0#4294967298", 0),
+        ("arenaStoreLoad", r"$\N1 {#1048576 }#0 #77", 0),
+        ("arenaDot64Bit(4,0,16)", r"$\N1 $\N1 M#4#0#16 }#16#3 }#0#4294967298", 0),
+        ("whileBoundedEarly", r"W #100 #9223372036854775808 ? - #5 & a #1023 & a #1023 | + & a #1023 #1 #9223372036854775808", 0),
+    ];
+    let mut golden_pass = 0usize;
+    for (name, wire, oracle) in golden_wires {
+        let expr = parse_expr(wire)?;
+        let mut gamma = Vec::new();
+        if typecheck(&mut gamma, &expr).is_none() {
+            return Err(format!("native ARM64 golden {name}: typecheck failed"));
+        }
+        let opt = optimize(&expr);
+        let bytecode = compile(&opt);
+        let mut vm_mem = [0u64; 256];
+        let mut vm_arena = vec![0u64; vm::ARENA_LEN];
+        let (vm_val, vm_events) = vm::run_with_mem_arena_checked(
+            1_000_000,
+            &bytecode,
+            &|_| oracle,
+            &mut vm_mem,
+            &mut vm_arena,
+        )
+        .map_err(|e| format!("native ARM64 golden {name}: VM failed: {e:?}"))?;
+        let Val::Nat(vm_val) = vm_val else {
+            return Err(format!("native ARM64 golden {name}: VM returned a closure"));
+        };
+        let mut native_mem = [0u64; 256];
+        let mut native_arena = vec![0u64; vm::ARENA_LEN];
+        let (native_val, native_events, native_mem0) = jit_arm64::run_arm64_native_with_mem_arena(
+            &opt,
+            0,
+            oracle,
+            &mut native_mem,
+            &mut native_arena,
+        )?;
+        if native_val != vm_val
+            || native_mem0 != vm_mem[0]
+            || native_mem != vm_mem
+            || native_arena != vm_arena
+            || native_events != vm_events
+        {
+            return Err(format!(
+                "native ARM64 golden {name} mismatch: native=({native_val}, {native_mem0}, {native_events:?}) VM=({vm_val}, {}, {vm_events:?})",
+                vm_mem[0]
+            ));
+        }
+        golden_pass += 1;
+    }
+
+    let packs = [
+        "libs/math.k0lib", "libs/nn_quant.k0lib", "libs/dsp_state.k0lib",
+        "libs/ai_control.k0lib", "libs/ai_protocol.k0lib", "libs/agents.k0lib",
+        "libs/ffi_bridge.k0lib", "libs/transformer.k0lib", "libs/translator.k0lib",
+        "libs/math_adv.k0lib", "libs/data_ops.k0lib", "libs/rl_bandit.k0lib",
+        "libs/graph_search.k0lib", "libs/crypto_sched.k0lib", "libs/sys_io.k0lib",
+        "libs/stats_prob.k0lib", "libs/fsm_rules.k0lib", "libs/matrix_linalg.k0lib",
+        "libs/cache_mem.k0lib", "libs/parsing_bytes.k0lib", "libs/ui_draw.k0lib",
+        "libs/k0_torch.k0lib", "libs/k0_ui_kit.k0lib", "libs/k0_nn_large.k0lib",
+        "libs/k0_search.k0lib", "libs/k0_gfx2d.k0lib", "libs/k0_ui_pro.k0lib",
+        "libs/k0_strings.k0lib", "libs/k0_io_ext.k0lib", "libs/k0_crypto.k0lib",
+        "libs/k0_pqc_lattice.k0lib", "libs/k0_sec_defense.k0lib", "libs/k0_forensics.k0lib",
+        "libs/k0_config_audit.k0lib", "libs/k0_audio.k0lib", "libs/k0_physics2d.k0lib",
+        "libs/k0_physics3d.k0lib", "libs/k0_compress.k0lib", "libs/k0_db.k0lib",
+        "libs/k0_vision.k0lib", "libs/k0_datetime.k0lib", "libs/k0_color.k0lib",
+        "libs/k0_shapes2d.k0lib", "libs/k0_shapes3d.k0lib", "libs/k0_hud.k0lib",
+    ];
+    let mut stdlib_pass = 0usize;
+    for pack_path in packs {
+        let lib = LibPack::load_from_file(Path::new(pack_path))?;
+        for entry in &lib.entries {
+            let mut arg0 = 42u64;
+            let mut oracle = 13u64;
+            let test_expr = match &entry.expr {
+                Expr::Lam(_, _, l1) => match l1.as_ref() {
+                    Expr::Lam(_, _, l2) if matches!(l2.as_ref(), Expr::Lam(_, _, _)) => {
+                        arg0 = 0;
+                        Expr::App(
+                            Box::new(Expr::App(
+                                Box::new(Expr::App(
+                                    Box::new(entry.expr.clone()),
+                                    Box::new(Expr::Lit(100)),
+                                )),
+                                Box::new(Expr::Lit(200)),
+                            )),
+                            Box::new(Expr::Lit(128)),
+                        )
+                    }
+                    Expr::Lam(_, _, _) => {
+                        arg0 = 0;
+                        Expr::App(
+                            Box::new(Expr::App(
+                                Box::new(entry.expr.clone()),
+                                Box::new(Expr::Lit(100)),
+                            )),
+                            Box::new(Expr::Lit(37)),
+                        )
+                    }
+                    _ => entry.expr.clone(),
+                },
+                _ => entry.expr.clone(),
+            };
+            if entry.name == "framed_router" {
+                oracle = (7u64 << 40) | 12345;
+            } else if entry.name == "ipow" {
+                arg0 = 0;
+            }
+            let opt = if entry.name == "ipow" {
+                optimize(&Expr::App(
+                    Box::new(Expr::App(
+                        Box::new(entry.expr.clone()),
+                        Box::new(Expr::Lit(3)),
+                    )),
+                    Box::new(Expr::Lit(5)),
+                ))
+            } else {
+                optimize(&test_expr)
+            };
+
+            let mut vm_mem = [0u64; 256];
+            let mut native_mem = [0u64; 256];
+            for i in 0..16u64 {
+                vm_mem[i as usize] = i + 1;
+                vm_mem[16 + i as usize] = i + 2;
+                native_mem[i as usize] = i + 1;
+                native_mem[16 + i as usize] = i + 2;
+            }
+            let mut vm_arena = vec![0u64; vm::ARENA_LEN];
+            let mut native_arena = vec![0u64; vm::ARENA_LEN];
+            let vm_expr = if matches!(&opt, Expr::Lam(_, _, _)) {
+                Expr::App(Box::new(opt.clone()), Box::new(Expr::Lit(arg0)))
+            } else {
+                opt.clone()
+            };
+            let bytecode = compile(&vm_expr);
+            let (vm_val, vm_events) = vm::run_with_mem_arena_checked(
+                1_000_000,
+                &bytecode,
+                &|_| oracle,
+                &mut vm_mem,
+                &mut vm_arena,
+            )
+            .map_err(|e| format!("native ARM64 stdlib '{}': VM failed: {e:?}", entry.name))?;
+            let Val::Nat(vm_val) = vm_val else {
+                return Err(format!(
+                    "native ARM64 stdlib '{}': VM returned a closure",
+                    entry.name
+                ));
+            };
+            let (native_val, native_events, native_mem0) =
+                jit_arm64::run_arm64_native_with_mem_arena(
+                    &opt,
+                    arg0,
+                    oracle,
+                    &mut native_mem,
+                    &mut native_arena,
+                )?;
+            if native_val != vm_val
+                || native_mem0 != vm_mem[0]
+                || native_mem != vm_mem
+                || native_arena != vm_arena
+                || native_events != vm_events
+            {
+                return Err(format!("native ARM64 mismatch on stdlib '{}'", entry.name));
+            }
+            stdlib_pass += 1;
+        }
+    }
+
+    println!(
+        "ARM64_NATIVE_VERIFIED goldens={golden_pass}/{} stdlib={stdlib_pass}/{stdlib_pass} (native aarch64 silicon == VM)",
         golden_wires.len()
     );
     Ok(())
@@ -736,7 +938,12 @@ fn cmd_test_golden() -> Result<(), String> {
                 }
                 let bytecode = compile(&expr);
                 let oracle_fn = |_: u64| c.oracle_val;
-                let (vm_val, vm_events, vm_mem0) = vm_run(1_000, &bytecode, &oracle_fn)
+                let fuel = if c.name == "scevLinearLoop" {
+                    60_000_000
+                } else {
+                    1_000
+                };
+                let (vm_val, vm_events, vm_mem0) = vm_run(fuel, &bytecode, &oracle_fn)
                     .ok_or_else(|| format!("{}: VM failed", c.name))?;
                 if vm_val != Val::Nat(exp_val) || vm_events != exp_events || vm_mem0 != exp_mem0 {
                     return Err(format!(
@@ -744,19 +951,30 @@ fn cmd_test_golden() -> Result<(), String> {
                         c.name
                     ));
                 }
-                let opt_expr = optimize(&expr);
-                let (jit_val, jit_events, jit_mem0) = run_jit(&opt_expr, 0, c.oracle_val)?;
-                if jit_val != exp_val || jit_events != exp_events || jit_mem0 != exp_mem0 {
-                    return Err(format!(
-                        "{}: JIT mismatch got ({jit_val}, {jit_events:?}, mem0={jit_mem0})",
-                        c.name
-                    ));
+                #[cfg(target_arch = "x86_64")]
+                {
+                    let opt_expr = optimize(&expr);
+                    let (jit_val, jit_events, jit_mem0) =
+                        run_jit(&opt_expr, 0, c.oracle_val)?;
+                    if jit_val != exp_val || jit_events != exp_events || jit_mem0 != exp_mem0 {
+                        return Err(format!(
+                            "{}: JIT mismatch got ({jit_val}, {jit_events:?}, mem0={jit_mem0})",
+                            c.name
+                        ));
+                    }
+                    println!(
+                        "[PASS] {}: type=({eff:?}, {ty:?}) | K0B={}B | VM & JIT => {jit_val}, mem[0]={jit_mem0}, events={}",
+                        c.name,
+                        k0b.len(),
+                        format_events(&jit_events)
+                    );
                 }
+                #[cfg(not(target_arch = "x86_64"))]
                 println!(
-                    "[PASS] {}: type=({eff:?}, {ty:?}) | K0B={}B | VM & JIT => {jit_val}, mem[0]={jit_mem0}, events={}",
+                    "[PASS] {}: type=({eff:?}, {ty:?}) | K0B={}B | VM => {exp_val}, mem[0]={exp_mem0}, events={}",
                     c.name,
                     k0b.len(),
-                    format_events(&jit_events)
+                    format_events(&exp_events)
                 );
             }
             (got, exp) => {
@@ -777,27 +995,27 @@ struct PipeBus {
     ch2: u64,
 }
 
-extern "win64" fn pipe_recv_ch0(ctx: *mut u64, _ch: u64) -> u64 {
+jit_callback!(pipe_recv_ch0(ctx: *mut u64, _ch: u64) -> u64 {
     unsafe { (*(ctx as *const PipeBus)).ch0 }
-}
+});
 
-extern "win64" fn pipe_emit_ch1(ctx: *mut u64, _ch: u64, payload: u64) -> u64 {
+jit_callback!(pipe_emit_ch1(ctx: *mut u64, _ch: u64, payload: u64) -> u64 {
     unsafe {
         (*(ctx as *mut PipeBus)).ch1 = payload;
     }
     payload
-}
+});
 
-extern "win64" fn pipe_recv_ch1(ctx: *mut u64, _ch: u64) -> u64 {
+jit_callback!(pipe_recv_ch1(ctx: *mut u64, _ch: u64) -> u64 {
     unsafe { (*(ctx as *const PipeBus)).ch1 }
-}
+});
 
-extern "win64" fn pipe_emit_ch2(ctx: *mut u64, _ch: u64, payload: u64) -> u64 {
+jit_callback!(pipe_emit_ch2(ctx: *mut u64, _ch: u64, payload: u64) -> u64 {
     unsafe {
         (*(ctx as *mut PipeBus)).ch2 = payload;
     }
     payload
-}
+});
 
 fn compile_agent(wire: &str) -> Result<(JitBuffer, usize), String> {
     let expr = parse_expr(wire)?;
@@ -1473,7 +1691,7 @@ fn cmd_bench(mode: &str, n: u64) -> Result<(), String> {
                 normal: u64,
                 oracle: u64,
             }
-            extern "win64" fn router_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
+jit_callback!(router_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
                 unsafe {
                     let r = &mut *(ctx as *mut RouterCtx);
                     if ch == 2 {
@@ -1483,10 +1701,10 @@ fn cmd_bench(mode: &str, n: u64) -> Result<(), String> {
                     }
                 }
                 payload
-            }
-            extern "win64" fn router_recv(ctx: *mut u64, _ch: u64) -> u64 {
+            });
+jit_callback!(router_recv(ctx: *mut u64, _ch: u64) -> u64 {
                 unsafe { (*(ctx as *const RouterCtx)).oracle }
-            }
+            });
 
             let lib = LibPack::load_from_file(Path::new("libs/agents.k0lib"))?;
             let entry = lib
@@ -1571,17 +1789,17 @@ struct DaemonCtx {
     oracle_val: u64,
 }
 
-extern "win64" fn daemon_emit_count(ctx: *mut u64, _ch: u64, payload: u64) -> u64 {
+jit_callback!(daemon_emit_count(ctx: *mut u64, _ch: u64, payload: u64) -> u64 {
     unsafe {
         let dctx = &mut *(ctx as *mut DaemonCtx);
         dctx.events_count += 1;
     }
     payload
-}
+});
 
-extern "win64" fn daemon_recv(ctx: *mut u64, _ch: u64) -> u64 {
+jit_callback!(daemon_recv(ctx: *mut u64, _ch: u64) -> u64 {
     unsafe { (*(ctx as *const DaemonCtx)).oracle_val }
-}
+});
 
 struct CachedKernel {
     buf: JitBuffer,
@@ -1987,14 +2205,14 @@ fn cmd_daemon() -> Result<(), String> {
                     ch11: u64,
                     emits: Vec<(u64, u64)>,
                 }
-                extern "win64" fn io_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
+jit_callback!(io_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
                     unsafe {
                         let ictx = &mut *(ctx as *mut IoCtx);
                         ictx.emits.push((ch, payload));
                     }
                     payload
-                }
-                extern "win64" fn io_recv(ctx: *mut u64, ch: u64) -> u64 {
+                });
+jit_callback!(io_recv(ctx: *mut u64, ch: u64) -> u64 {
                     unsafe {
                         let ictx = &*(ctx as *const IoCtx);
                         if ch == 0 {
@@ -2003,7 +2221,7 @@ fn cmd_daemon() -> Result<(), String> {
                             ictx.ch11
                         }
                     }
-                }
+                });
                 let rparts: Vec<&str> = trimmed.split_whitespace().collect();
                 if rparts.len() < 4 {
                     writeln!(out, "ERR usage: RUN_IO <name> <arg0> <ch0> [ch11]").ok();
@@ -2273,6 +2491,8 @@ fn main() {
         }
         Some("test-golden") => cmd_test_golden(),
         Some("test-arm64") => cmd_test_arm64(),
+        #[cfg(target_arch = "aarch64")]
+        Some("test-arm64-native") => cmd_test_arm64_native(),
         Some("lib-build") => {
             let p = args.get(2).map(|s| s.as_str()).unwrap_or("libs/std_agents.k0lib");
             cmd_lib_build(p)

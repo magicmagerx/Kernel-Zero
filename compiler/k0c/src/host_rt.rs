@@ -710,7 +710,16 @@ impl NativeHostRt {
     }
 }
 
-pub extern "win64" fn native_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
+macro_rules! jit_callback {
+    ($vis:vis fn $name:ident($($arg:ident: $arg_ty:ty),*) -> $ret:ty $body:block) => {
+        #[cfg(target_arch = "x86_64")]
+        $vis extern "win64" fn $name($($arg: $arg_ty),*) -> $ret $body
+        #[cfg(not(target_arch = "x86_64"))]
+        $vis extern "C" fn $name($($arg: $arg_ty),*) -> $ret $body
+    };
+}
+
+jit_callback!(pub fn native_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
     unsafe {
         let rt = &mut *(ctx as *mut NativeHostRt);
         rt.events.push(Event::Emit {
@@ -722,9 +731,9 @@ pub extern "win64" fn native_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
         }
     }
     payload
-}
+});
 
-pub extern "win64" fn native_recv(ctx: *mut u64, ch: u64) -> u64 {
+jit_callback!(pub fn native_recv(ctx: *mut u64, ch: u64) -> u64 {
     unsafe {
         let rt = &mut *(ctx as *mut NativeHostRt);
         let val = if ch == 11 {
@@ -735,4 +744,4 @@ pub extern "win64" fn native_recv(ctx: *mut u64, ch: u64) -> u64 {
         rt.events.push(Event::Recv { channel: ch, val });
         val
     }
-}
+});

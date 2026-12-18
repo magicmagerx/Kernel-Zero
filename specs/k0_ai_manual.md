@@ -1,6 +1,8 @@
-# Kern0 (`K0 v3.4`) — `K0-Dense`, `K0-UI` TrueColor & Terminal CLI Manual
+# Kern0 (`K0 v3.4.1`) — `K0-Dense`, `K0-UI` TrueColor & Terminal CLI Manual
 
 **Target:** Maximum LLM token density compiling straight to x86-64 silicon via `k0c`.
+
+**Formal verification scope:** The 17 Lean 4 theorems mechanize the formal IR semantics, rewrite rules, and register-allocation non-interference model. They are not CompCert-style verified extraction of the Rust binary. Before x86-64 code emission, `regalloc::verify_allocation` performs compile-time translation validation of the Rust allocator against the `hnoninterf` precondition.
 
 ## 1. Types, 3-Tier Effects & `K0-Dense` Shorthand
 - **Effects:** `0`=`pure`, `1`=`state` (256-word L1 scratchpad), `2`=`agent` (external I/O).
@@ -76,9 +78,12 @@ cargo build --release --manifest-path compiler/k0c/Cargo.toml
 # 2. Rebuild all 45 stdlib .k0lib packs and regenerate specs/k0_stdlib_index.md
 ./compiler/k0c/target/release/k0c build-stdlib
 
-# 3. Verify VM == x86-64 JIT golden suite (40/40) and x86-64 == ARM64 parity (281/281)
+# 3. Verify VM == x86-64 JIT goldens and x86-64 == ARM64 simulator parity (281/281)
 ./compiler/k0c/target/release/k0c test-golden
 ./compiler/k0c/target/release/k0c test-arm64
+
+# 3a. On native ARM64 Linux only: execute ARM64 machine code and compare with the VM
+./compiler/k0c/target/release/k0c test-arm64-native
 
 # 3b. Native MCP server, structured diagnostics, auto-fix & agent onboarding
 ./compiler/k0c/target/release/k0 init .

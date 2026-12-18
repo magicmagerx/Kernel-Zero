@@ -23,6 +23,9 @@ pub fn decode_uleb128(bytes: &[u8], pos: &mut usize) -> Result<u64, String> {
         }
         let byte = bytes[*pos];
         *pos += 1;
+        if shift == 63 && byte > 1 {
+            return Err("LEB128 overflow".to_string());
+        }
         if shift >= 64 {
             return Err("LEB128 overflow".to_string());
         }
@@ -31,6 +34,27 @@ pub fn decode_uleb128(bytes: &[u8], pos: &mut usize) -> Result<u64, String> {
             return Ok(result);
         }
         shift += 7;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_uleb128;
+
+    #[test]
+    fn rejects_invalid_tenth_uleb128_byte() {
+        for final_byte in [0x02, 0x7F, 0x80, 0x81] {
+            let mut bytes = vec![0x80; 9];
+            bytes.push(final_byte);
+            assert!(decode_uleb128(&bytes, &mut 0).is_err(), "{final_byte:#04x}");
+        }
+    }
+
+    #[test]
+    fn decodes_maximum_uleb128_u64() {
+        let mut bytes = vec![0xFF; 9];
+        bytes.push(0x01);
+        assert_eq!(decode_uleb128(&bytes, &mut 0), Ok(u64::MAX));
     }
 }
 

@@ -528,7 +528,7 @@ pub fn compile_to_arm64_words(expr: &Expr) -> Result<Vec<u32>, String> {
     };
 
     let spills = max_spill_depth(body);
-    let need_frame = spills > 0 || uses_frame(body);
+    let need_frame = spills > 0 || uses_frame(body) || matches!(expr, Expr::Lam(_, _, _));
     let mut asm = Arm64Asm::new(initial_env);
 
     if !need_frame {
@@ -576,13 +576,154 @@ pub fn compile_to_arm64_bytes(expr: &Expr) -> Result<Vec<u8>, String> {
 }
 
 #[cfg(target_arch = "aarch64")]
+#[allow(dead_code)]
 pub fn run_arm64_native(
     expr: &Expr,
     arg0: u64,
     oracle_val: u64,
 ) -> Result<(u64, Vec<crate::ast::Event>, u64), String> {
-    // Native mmap/mprotect execution path for Android arm64-v8a / Apple Silicon / Linux aarch64
+    let mut mem = [0u64; 256];
+    let mut arena = vec![0u64; crate::vm::ARENA_LEN];
+    run_arm64_native_with_mem_arena(expr, arg0, oracle_val, &mut mem, &mut arena)
+}
+
+#[cfg(target_arch = "aarch64")]
+#[repr(C)]
+struct NativeHostVTable {
+    ctx: *mut u64,
+    mem: *mut u64,
+    emit_fn: extern "C" fn(ctx: *mut u64, ch: u64, payload: u64) -> u64,
+    recv_fn: extern "C" fn(ctx: *mut u64, ch: u64) -> u64,
+    arena: *mut u64,
+}
+
+#[cfg(target_arch = "aarch64")]
+struct NativeJitContext {
+    events: Vec<crate::ast::Event>,
+    oracle_val: u64,
+}
+
+#[cfg(target_arch = "aarch64")]
+extern "C" fn native_emit(ctx: *mut u64, ch: u64, payload: u64) -> u64 {
+    let ctx = unsafe { &mut *(ctx as *mut NativeJitContext) };
+    ctx.events.push(crate::ast::Event::Emit {
+        channel: ch,
+        payload,
+    });
+    payload
+}
+
+#[cfg(target_arch = "aarch64")]
+extern "C" fn native_recv(ctx: *mut u64, ch: u64) -> u64 {
+    let ctx = unsafe { &mut *(ctx as *mut NativeJitContext) };
+    let val = ctx.oracle_val;
+    ctx.events
+        .push(crate::ast::Event::Recv { channel: ch, val });
+    val
+}
+
+#[cfg(target_arch = "aarch64")]
+pub fn run_arm64_native_with_mem_arena(
+    expr: &Expr,
+    arg0: u64,
+    oracle_val: u64,
+    mem: &mut [u64; 256],
+    arena: &mut [u64],
+) -> Result<(u64, Vec<crate::ast::Event>, u64), String> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::ffi::c_void;
+        use std::ptr;
+
+        const PROT_READ: i32 = 0x1;
+        const PROT_WRITE: i32 = 0x2;
+        const PROT_EXEC: i32 = 0x4;
+        const MAP_PRIVATE: i32 = 0x02;
+        const MAP_ANONYMOUS: i32 = 0x20;
+
+        unsafe extern "C" {
+            fn mmap(
+                addr: *mut c_void,
+                length: usize,
+                prot: i32,
+                flags: i32,
+                fd: i32,
+                offset: isize,
+            ) -> *mut c_void;
+            fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
+            fn munmap(addr: *mut c_void, len: usize) -> i32;
+        }
+        #[link(name = "gcc")]
+        unsafe extern "C" {
+            fn __clear_cache(begin: *mut u8, end: *mut u8);
+        }
+
+        struct ExecutableMemory {
+            ptr: *mut u8,
+            len: usize,
+        }
+
+        impl Drop for ExecutableMemory {
+            fn drop(&mut self) {
+                unsafe {
+                    munmap(self.ptr.cast(), self.len);
+                }
+            }
+        }
+
     let bytes = compile_to_arm64_bytes(expr)?;
-    let _ = (arg0, oracle_val, bytes);
-    Err("use OS mmap(PROT_READ|PROT_WRITE) -> mprotect(PROT_READ|PROT_EXEC) on aarch64 target".to_string())
+        if bytes.is_empty() {
+            return Err("cannot execute empty ARM64 code".to_string());
+        }
+        let len = bytes.len();
+        let ptr = unsafe {
+            mmap(
+                ptr::null_mut(),
+                len,
+                PROT_READ | PROT_WRITE,
+                MAP_PRIVATE | MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if ptr as isize == -1 {
+            return Err(format!("mmap failed: {}", std::io::Error::last_os_error()));
+        }
+        let code = ExecutableMemory {
+            ptr: ptr.cast(),
+            len,
+        };
+        unsafe {
+            ptr::copy_nonoverlapping(bytes.as_ptr(), code.ptr, len);
+            __clear_cache(code.ptr, code.ptr.add(len));
+            if mprotect(code.ptr.cast(), len, PROT_READ | PROT_EXEC) != 0 {
+                return Err(format!(
+                    "mprotect(PROT_READ|PROT_EXEC) failed: {}",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        }
+
+        type NativeFn = unsafe extern "C" fn(u64, *mut NativeHostVTable) -> u64;
+        let native_fn: NativeFn = unsafe { std::mem::transmute(code.ptr) };
+        let mut ctx = NativeJitContext {
+            events: Vec::new(),
+            oracle_val,
+        };
+        let mut vtable = NativeHostVTable {
+            ctx: (&mut ctx as *mut NativeJitContext).cast(),
+            mem: mem.as_mut_ptr(),
+            emit_fn: native_emit,
+            recv_fn: native_recv,
+            arena: arena.as_mut_ptr(),
+        };
+        let result = unsafe { native_fn(arg0, &mut vtable) };
+        Ok((result, ctx.events, mem[0]))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (expr, arg0, oracle_val, mem, arena);
+        Err("native ARM64 execution is currently supported on Linux only".to_string())
+    }
 }
