@@ -1,0 +1,747 @@
+// Kern0 v4.0-alpha Self-Hosted Compiler (k0c_self.k0)
+// Pure .k0 -> x86-64 Win64 Machine Code + Standalone Windows PE32+ .exe Emitter
+//
+// Usage:
+//   k0 run --allow-fs compiler/k0_self/k0c_self.k0 <input.k0> <output.exe>
+//   stage1.exe <input.k0> <output.exe>
+//
+// Architecture (zero recursion, 100% bounded loops in 8 MB Arena):
+//   1. Read CLI args via OS RPC 18; extract <input.k0> and <output.exe> paths.
+//   2. Read <input.k0> source bytes into src_buf via OS RPC 11.
+//   3. Iterative prefix Polish parser -> flat AST table (ast_buf, 4 words/node).
+//   4. Iterative post-order x86-64 code generator -> Win64 machine code (jit_buf).
+//   5. Standalone PE32+ .exe packer (DOS/PE headers, .text stub + jit_buf, .idata) -> pe_buf.
+//   6. Write <output.exe> via OS RPC 10 and print "K0C_SELF OK\n" via OS RPC 19.
+
+// --- @mem State Slots ---
+const M_CLI_LEN   = 1
+const M_SRC_LEN   = 2
+const M_SRC_POS   = 3
+const M_AST_CNT   = 4
+const M_STK_SP    = 5
+const M_JIT_LEN   = 6
+const M_PE_LEN    = 7
+const M_TMP0      = 8
+const M_TMP1      = 9
+const M_TMP2      = 10
+const M_TMP3      = 11
+const M_TEXT_RAW  = 12
+const M_IDATA_RVA = 13
+const M_JIT_OFF   = 14
+const M_P_VALLOC  = 15
+const M_P_STDH    = 16
+const M_P_CALLJIT = 17
+const M_P_WF      = 18
+const M_P_EXIT    = 19
+const M_P_NOOP    = 20
+const M_NOOP_OFF  = 21
+
+// --- AST Opcodes ---
+const OP_LIT     = 1
+const OP_ADD     = 2
+const OP_SUB     = 3
+const OP_MUL     = 4
+const OP_DIV     = 5
+const OP_MOD     = 6
+const OP_BAND    = 7
+const OP_BOR     = 8
+const OP_SHR     = 9
+const OP_EQ      = 10
+const OP_LOAD    = 11
+const OP_STORE   = 12
+const OP_ALOAD   = 13
+const OP_ASTORE  = 14
+const OP_ALOAD8  = 15
+const OP_ASTORE8 = 16
+const OP_IFZ     = 17
+
+// --- Arena Structs & Buffers ---
+struct AstNode { op, a, b, c }
+struct StkItem { node, phase }
+
+buf cli_buf[128]
+buf in_path_buf[64]
+buf out_path_buf[64]
+buf src_buf[4096]
+buf jit_buf[4096]
+buf pe_buf[8192]
+buf ast_buf[8192]
+buf stk_buf[2048]
+buf msg_buf[8]
+
+// --- Hygienic Helpers ---
+fn b_addr(word_base, byte_idx) = + * word_base #8 byte_idx
+fn rpc_cli(word_base, max_len) = | | * #18 #281474976710656 * & max_len #65535 #65536 & word_base #65535
+fn rpc_stdout(word_base, len) = | | * #19 #281474976710656 * & len #65535 #65536 & word_base #65535
+fn rpc_fread(path_w, buf_w, max_len) = | | | * #11 #281474976710656 * & max_len #65535 #4294967296 * & buf_w #65535 #65536 & path_w #65535
+fn rpc_fwrite(path_w, buf_w, len) = | | | * #10 #281474976710656 * & len #65535 #4294967296 * & buf_w #65535 #65536 & path_w #65535
+
+fn ast_at(id, field) = + ast_buf + * id AstNode_SIZE field
+fn stk_at(sp, field) = + stk_buf + * sp StkItem_SIZE field
+
+fn emit1(b0) = let p = [ M_JIT_LEN; let _w = store8 b_addr(jit_buf, p) b0; ] M_JIT_LEN + p #1
+
+fn emit2(b0, b1) = let _0 = emit1(b0); emit1(b1)
+
+fn emit3(b0, b1, b2) = let _0 = emit2(b0, b1); emit1(b2)
+
+fn emit4(b0, b1, b2, b3) = let _0 = emit2(b0, b1); emit2(b2, b3)
+
+fn emit_u32_at(word_base, off, v) = let _0 = store8 b_addr(word_base, off) & v #255; let _1 = store8 b_addr(word_base, + off #1) & > v #8 #255; let _2 = store8 b_addr(word_base, + off #2) & > v #16 #255; store8 b_addr(word_base, + off #3) & > v #24 #255
+
+fn emit_u16_at(word_base, off, v) = let _0 = store8 b_addr(word_base, off) & v #255; store8 b_addr(word_base, + off #1) & > v #8 #255
+
+fn emit_u64_at(word_base, off, v) = let _0 = emit_u32_at(word_base, off, v); emit_u32_at(word_base, + off #4, > v #32)
+
+fn emit_u32_jit(v) = let p = [ M_JIT_LEN; let _w = emit_u32_at(jit_buf, p, v); ] M_JIT_LEN + p #4
+
+fn emit_u64_jit(v) = let p = [ M_JIT_LEN; let _w = emit_u64_at(jit_buf, p, v); ] M_JIT_LEN + p #8
+
+fn pe1(b0) = let p = [ M_PE_LEN; let _w = store8 b_addr(pe_buf, p) b0; ] M_PE_LEN + p #1
+
+fn pe2(b0, b1) = let _0 = pe1(b0); pe1(b1)
+
+fn pe3(b0, b1, b2) = let _0 = pe2(b0, b1); pe1(b2)
+
+fn pe4(b0, b1, b2, b3) = let _0 = pe2(b0, b1); pe2(b2, b3)
+
+fn pe_u32(v) = let p = [ M_PE_LEN; let _w = emit_u32_at(pe_buf, p, v); ] M_PE_LEN + p #4
+
+// =========================================================================
+// STAGE 1: Parse CLI Args (last 2 space-separated tokens: <in.k0> <out.exe>)
+// =========================================================================
+let _tx_cli = !10 rpc_cli(cli_buf, #1000);
+let cli_len = & ~11 #65535;
+let _s_cl = ] M_CLI_LEN cli_len;
+
+// Trim trailing spaces/newlines
+let _trim = W #1024 | #9223372036854775808 #0
+  let n = [ M_CLI_LEN;
+  ? n #0
+    let c = load8 b_addr(cli_buf, - n #1);
+    ? | | = c #32 = c #10 = c #13
+      #0
+      let _d = ] M_CLI_LEN - n #1;
+      #9223372036854775808;
+
+// Find start of last token (<out.exe>)
+let end2 = [ M_CLI_LEN;
+let _s_t0 = ] M_TMP0 end2;
+let _find2 = W #1024 | #9223372036854775808 #0
+  let p = [ M_TMP0;
+  ? p #0
+    let c = load8 b_addr(cli_buf, - p #1);
+    ? = c #32
+      let _d = ] M_TMP0 - p #1;
+      #9223372036854775808
+      #0;
+let start2 = [ M_TMP0;
+let len2 = - end2 start2;
+
+// Copy <out.exe> into out_path_buf (NUL-terminated)
+let _cp2 = ^ len2 #0
+  let i = @0;
+  let _w = store8 b_addr(out_path_buf, i) load8 b_addr(cli_buf, + [ M_TMP0 i);
+  + i #1;
+let _z2 = store8 b_addr(out_path_buf, len2) #0;
+
+// Skip spaces before <out.exe> to find end of <in.k0>
+let _s_e1 = ] M_TMP1 start2;
+let _skip1 = W #1024 | #9223372036854775808 #0
+  let p = [ M_TMP1;
+  ? p #0
+    let c = load8 b_addr(cli_buf, - p #1);
+    ? = c #32
+      #0
+      let _d = ] M_TMP1 - p #1;
+      #9223372036854775808;
+let end1 = [ M_TMP1;
+
+// Find start of <in.k0>
+let _s_s1 = ] M_TMP2 end1;
+let _find1 = W #1024 | #9223372036854775808 #0
+  let p = [ M_TMP2;
+  ? p #0
+    let c = load8 b_addr(cli_buf, - p #1);
+    ? = c #32
+      let _d = ] M_TMP2 - p #1;
+      #9223372036854775808
+      #0;
+let start1 = [ M_TMP2;
+let len1 = - end1 start1;
+
+// Copy <in.k0> into in_path_buf (NUL-terminated)
+let _cp1 = ^ len1 #0
+  let i = @0;
+  let _w = store8 b_addr(in_path_buf, i) load8 b_addr(cli_buf, + [ M_TMP2 i);
+  + i #1;
+let _z1 = store8 b_addr(in_path_buf, len1) #0;
+
+// =========================================================================
+// STAGE 2: Read <in.k0> Source File into src_buf via OS RPC 11
+// =========================================================================
+let _tx_rd = !10 rpc_fread(in_path_buf, src_buf, #32000);
+let src_len = & ~11 #65535;
+let _s_sl = ] M_SRC_LEN src_len;
+let _s_sp = ] M_SRC_POS #0;
+let _s_ac = ] M_AST_CNT #0;
+let _s_st = ] M_STK_SP #0;
+
+// =========================================================================
+// STAGE 3: Iterative Prefix Parser (src_buf -> ast_buf)
+// =========================================================================
+// Stack item: (parent_id, child_slot: 0=root, 1=a, 2=b, 3=c)
+// Push root placeholder: (0, 0)
+let _p0 = } stk_at(#0, StkItem_node) #0;
+let _p1 = } stk_at(#0, StkItem_phase) #0;
+let _p2 = ] M_STK_SP #1;
+
+let _parse_loop = W #16384 | #9223372036854775808 #0
+  let sp = [ M_STK_SP;
+  ? sp #0
+    // Pop (parent_id, slot)
+    let nsp = - sp #1;
+    let _s0 = ] M_STK_SP nsp;
+    let parent_id = { stk_at(nsp, StkItem_node);
+    let slot = { stk_at(nsp, StkItem_phase);
+
+    // Skip whitespace and `//` line comments
+    let _ws = W #4096 | #9223372036854775808 #0
+      let pos = [ M_SRC_POS;
+      let sl = [ M_SRC_LEN;
+      ? - sl pos #0
+        let ch = load8 b_addr(src_buf, pos);
+        let is_ws = | | | = ch #32 = ch #9 = ch #10 = ch #13;
+        ? is_ws
+          // Check `//` comment
+          let is_sl = & = ch #47 = load8 b_addr(src_buf, + pos #1) #47;
+          ? is_sl #0
+            let _c = W #4096 | #9223372036854775808 #0
+              let cp = [ M_SRC_POS;
+              ? - [ M_SRC_LEN cp #0
+                let cc = load8 b_addr(src_buf, cp);
+                let _inc = ] M_SRC_POS + cp #1;
+                ? = cc #10 #9223372036854775808 #0;
+            #9223372036854775808
+          let _inc = ] M_SRC_POS + pos #1;
+          #9223372036854775808;
+
+    let pos = [ M_SRC_POS;
+    let ch = load8 b_addr(src_buf, pos);
+    let _adv = ] M_SRC_POS + pos #1;
+
+    // Allocate AST node
+    let id = [ M_AST_CNT;
+    let _ac = ] M_AST_CNT + id #1;
+
+    // Link node into parent's child slot (if slot > 0)
+    let _lnk = ? slot #0
+      ? = slot #1
+        ? = slot #2
+          } ast_at(parent_id, AstNode_c) id
+          } ast_at(parent_id, AstNode_b) id
+        } ast_at(parent_id, AstNode_a) id;
+
+    // Dispatch token
+    let _tok = ? = ch #35
+      // Not `#`: check operators
+      let op =
+        ? = ch #43
+          ? = ch #45
+            ? = ch #42
+              ? = ch #47
+                ? = ch #58
+                  ? = ch #38
+                    ? = ch #124
+                      ? = ch #62
+                        ? = ch #61
+                          ? = ch #91
+                            ? = ch #93
+                              ? = ch #123
+                                ? = ch #125
+                                  ? = ch #66
+                                    ? = ch #83
+                                      ? = ch #63 #0 OP_IFZ
+                                      OP_ASTORE8
+                                    OP_ALOAD8
+                                  OP_ASTORE
+                                OP_ALOAD
+                              OP_STORE
+                            OP_LOAD
+                          OP_EQ
+                        OP_SHR
+                      OP_BOR
+                    OP_BAND
+                  OP_MOD
+                OP_DIV
+              OP_MUL
+            OP_SUB
+          OP_ADD;
+      let _setop = } ast_at(id, AstNode_op) op;
+      // Arity: 1 for LOAD/ALOAD/ALOAD8, 3 for IFZ, 2 for all other ops
+      let is_unary = | | = op OP_LOAD = op OP_ALOAD = op OP_ALOAD8;
+      let is_tern = = op OP_IFZ;
+      let sp_now = [ M_STK_SP;
+      ? is_unary
+        ? is_tern
+          // Binary: push b (slot 2) then a (slot 1) so a is parsed first
+          let _u0 = } stk_at(sp_now, StkItem_node) id;
+          let _u1 = } stk_at(sp_now, StkItem_phase) #2;
+          let _u2 = } stk_at(+ sp_now #1, StkItem_node) id;
+          let _u3 = } stk_at(+ sp_now #1, StkItem_phase) #1;
+          ] M_STK_SP + sp_now #2
+          // Ternary (? c t f): push f (3), t (2), c (1)
+          let _t0 = } stk_at(sp_now, StkItem_node) id;
+          let _t1 = } stk_at(sp_now, StkItem_phase) #3;
+          let _t2 = } stk_at(+ sp_now #1, StkItem_node) id;
+          let _t3 = } stk_at(+ sp_now #1, StkItem_phase) #2;
+          let _t4 = } stk_at(+ sp_now #2, StkItem_node) id;
+          let _t5 = } stk_at(+ sp_now #2, StkItem_phase) #1;
+          ] M_STK_SP + sp_now #3
+        // Unary: push a (slot 1)
+        let _y0 = } stk_at(sp_now, StkItem_node) id;
+        let _y1 = } stk_at(sp_now, StkItem_phase) #1;
+        ] M_STK_SP + sp_now #1
+      // `#<u64>` literal
+      let _setlit = } ast_at(id, AstNode_op) OP_LIT;
+      let _znum = ] M_TMP0 #0;
+      let _num = W #32 | #9223372036854775808 #0
+        let np = [ M_SRC_POS;
+        ? - [ M_SRC_LEN np #0
+          let dc = load8 b_addr(src_buf, np);
+          let is_d = * - #58 dc - dc #47;
+          ? is_d #0
+            let _acc = ] M_TMP0 + * [ M_TMP0 #10 - dc #48;
+            let _inc = ] M_SRC_POS + np #1;
+            #9223372036854775808;
+      } ast_at(id, AstNode_a) [ M_TMP0;
+
+    #9223372036854775808;
+
+// =========================================================================
+// STAGE 4: Iterative Post-Order x86-64 Win64 Codegen (ast_buf -> jit_buf)
+// =========================================================================
+let _jl0 = ] M_JIT_LEN #0;
+
+// Win64 Prologue: push rbx, r12, r13, r14, r15; mov r14, rdx; mov r12, [r14+8]; mov r13, [r14+32]; xor r15d, r15d
+let _pr0 = emit1(#83);                    // push rbx
+let _pr1 = emit4(#65, #84, #65, #85);     // push r12; push r13
+let _pr2 = emit4(#65, #86, #65, #87);     // push r14; push r15
+let _pr3 = emit3(#73, #137, #214);        // mov r14, rdx
+let _pr4 = emit4(#77, #139, #102, #8);    // mov r12, [r14 + 8]
+let _pr5 = emit4(#77, #139, #110, #32);   // mov r13, [r14 + 32]
+let _pr6 = emit3(#69, #49, #255);         // xor r15d, r15d
+
+// Post-order stack: phase=0 (visit), phase=1 (emit op), phase=2 (ifz after c), phase=3 (ifz after t), phase=4 (ifz after f)
+let _g0 = } stk_at(#0, StkItem_node) #0;
+let _g1 = } stk_at(#0, StkItem_phase) #0;
+let _g2 = ] M_STK_SP #1;
+
+let _cg_loop = W #32768 | #9223372036854775808 #0
+  let sp = [ M_STK_SP;
+  ? sp #0
+    let nsp = - sp #1;
+    let _s0 = ] M_STK_SP nsp;
+    let id = { stk_at(nsp, StkItem_node);
+    let ph = { stk_at(nsp, StkItem_phase);
+    let op = { ast_at(id, AstNode_op);
+
+    let _step = ? ph
+      // phase == 0: expand children or emit leaf
+      ? = op OP_LIT
+        ? = op OP_IFZ
+          // Non-IFZ op: push (id, 1) then children in reverse order
+          let is_unary = | | = op OP_LOAD = op OP_ALOAD = op OP_ALOAD8;
+          let _e0 = } stk_at(nsp, StkItem_node) id;
+          let _e1 = } stk_at(nsp, StkItem_phase) #1;
+          ? is_unary
+            let _e2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_b);
+            let _e3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+            let _e4 = } stk_at(+ nsp #2, StkItem_node) { ast_at(id, AstNode_a);
+            let _e5 = } stk_at(+ nsp #2, StkItem_phase) #0;
+            ] M_STK_SP + nsp #3
+            let _e2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_a);
+            let _e3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+            ] M_STK_SP + nsp #2
+          // IFZ: push (id, 2) then cond (a, 0)
+          let _i0 = } stk_at(nsp, StkItem_node) id;
+          let _i1 = } stk_at(nsp, StkItem_phase) #2;
+          let _i2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_a);
+          let _i3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+          ] M_STK_SP + nsp #2
+        // OP_LIT: mov rax, imm64; push rax
+        let _l0 = emit2(#72, #184);
+        let _l1 = emit_u64_jit({ ast_at(id, AstNode_a));
+        emit1(#80)
+
+      // phase > 0
+      ? = ph #1
+        ? = ph #2
+          ? = ph #3
+            // phase == 4: IFZ after else -> patch jmp_end
+            let jmp_patch = { ast_at(id, AstNode_c);
+            let cur = [ M_JIT_LEN;
+            let rel = - cur + jmp_patch #4;
+            emit_u32_at(jit_buf, jmp_patch, rel)
+            // phase == 3: IFZ after then -> emit jmp end, patch jnz_else, push (id, 4) & else
+            let _j0 = emit1(#233); // jmp rel32
+            let jmp_patch = [ M_JIT_LEN;
+            let _j1 = emit_u32_jit(#0);
+            let else_off = [ M_JIT_LEN;
+            let jnz_patch = { ast_at(id, AstNode_b);
+            let _pj = emit_u32_at(jit_buf, jnz_patch, - else_off + jnz_patch #4);
+            let else_node = { ast_at(id, AstNode_c);
+            let _sc = } ast_at(id, AstNode_c) jmp_patch;
+            let _p0 = } stk_at(nsp, StkItem_node) id;
+            let _p1 = } stk_at(nsp, StkItem_phase) #4;
+            let _p2 = } stk_at(+ nsp #1, StkItem_node) else_node;
+            let _p3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+            ] M_STK_SP + nsp #2
+          // phase == 2: IFZ after cond -> pop rax; test rax, rax; jnz else; push (id, 3) & then
+          let _c0 = emit4(#88, #72, #133, #192); // pop rax; test rax, rax
+          let _c1 = emit2(#15, #133);            // jnz rel32
+          let jnz_patch = [ M_JIT_LEN;
+          let _c2 = emit_u32_jit(#0);
+          let then_node = { ast_at(id, AstNode_b);
+          let _sb = } ast_at(id, AstNode_b) jnz_patch;
+          let _p0 = } stk_at(nsp, StkItem_node) id;
+          let _p1 = } stk_at(nsp, StkItem_phase) #3;
+          let _p2 = } stk_at(+ nsp #1, StkItem_node) then_node;
+          let _p3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+          ] M_STK_SP + nsp #2
+
+        // phase == 1: emit operator machine code
+        ? = op OP_ADD
+          ? = op OP_SUB
+            ? = op OP_MUL
+              ? = op OP_DIV
+                ? = op OP_MOD
+                  ? = op OP_BAND
+                    ? = op OP_BOR
+                      ? = op OP_SHR
+                        ? = op OP_EQ
+                          ? = op OP_LOAD
+                            ? = op OP_STORE
+                              ? = op OP_ALOAD
+                                ? = op OP_ASTORE
+                                  ? = op OP_ALOAD8
+                                    // OP_ASTORE8: pop rax; pop rcx; and ecx,0x7FFFFF; and eax,255; mov [r13+rcx+0],al; push rax
+                                    let _0 = emit2(#88, #89);
+                                    let _1 = emit2(#129, #225);
+                                    let _2 = emit_u32_jit(#8388607);
+                                    let _3 = emit1(#37);
+                                    let _4 = emit_u32_jit(#255);
+                                    let _5 = emit4(#65, #136, #68, #13);
+                                    emit2(#0, #80)
+                                    // OP_ALOAD8: pop rax; and eax,0x7FFFFF; movzx eax,byte [r13+rax+0]; push rax
+                                    let _0 = emit2(#88, #37);
+                                    let _1 = emit_u32_jit(#8388607);
+                                    let _2 = emit4(#65, #15, #182, #68);
+                                    emit3(#5, #0, #80)
+                                  // OP_ASTORE: pop rax; pop rcx; and ecx,0xFFFFF; mov [r13+rcx*8+0],rax; push rax
+                                  let _0 = emit2(#88, #89);
+                                  let _1 = emit2(#129, #225);
+                                  let _2 = emit_u32_jit(#1048575);
+                                  let _3 = emit4(#73, #137, #68, #205);
+                                  emit2(#0, #80)
+                                // OP_ALOAD: pop rax; and eax,0xFFFFF; mov rax,[r13+rax*8+0]; push rax
+                                let _0 = emit2(#88, #37);
+                                let _1 = emit_u32_jit(#1048575);
+                                let _2 = emit4(#73, #139, #68, #197);
+                                emit2(#0, #80)
+                              // OP_STORE: pop rax; pop rcx; and ecx,255; mov [r12+rcx*8],rax; push rax
+                              let _0 = emit2(#88, #89);
+                              let _1 = emit2(#129, #225);
+                              let _2 = emit_u32_jit(#255);
+                              let _3 = emit4(#73, #137, #4, #204);
+                              emit1(#80)
+                            // OP_LOAD: pop rax; and eax,255; mov rax,[r12+rax*8]; push rax
+                            let _0 = emit2(#88, #37);
+                            let _1 = emit_u32_jit(#255);
+                            let _2 = emit4(#73, #139, #4, #196);
+                            emit1(#80)
+                          // OP_EQ: pop rcx; pop rax; cmp rax,rcx; sete al; movzx eax,al; push rax
+                          let _0 = emit4(#89, #88, #72, #57);
+                          let _1 = emit4(#200, #15, #148, #192);
+                          emit4(#15, #182, #192, #80)
+                        // OP_SHR: pop rcx; pop rax; cmp rcx,64; jae +5; shr rax,cl; jmp +2; xor eax,eax; push rax
+                        let _0 = emit4(#89, #88, #72, #131);
+                        let _1 = emit4(#249, #64, #115, #5);
+                        let _2 = emit4(#72, #211, #232, #235);
+                        emit4(#2, #49, #192, #80)
+                      // OP_BOR: pop rcx; pop rax; or rax,rcx; push rax
+                      let _0 = emit3(#89, #88, #72);
+                      emit3(#9, #200, #80)
+                    // OP_BAND: pop rcx; pop rax; and rax,rcx; push rax
+                    let _0 = emit3(#89, #88, #72);
+                    emit3(#33, #200, #80)
+                  // OP_MOD: pop rcx; pop rax; test rcx,rcx; jz +10; xor edx,edx; div rcx; mov rax,rdx; jmp +2; xor eax,eax; push rax
+                  let _0 = emit4(#89, #88, #72, #133);
+                  let _1 = emit4(#201, #116, #10, #49);
+                  let _2 = emit4(#210, #72, #247, #241);
+                  let _3 = emit4(#72, #137, #208, #235);
+                  emit4(#2, #49, #192, #80)
+                // OP_DIV: pop rcx; pop rax; test rcx,rcx; jz +7; xor edx,edx; div rcx; jmp +2; xor eax,eax; push rax
+                let _0 = emit4(#89, #88, #72, #133);
+                let _1 = emit4(#201, #116, #7, #49);
+                let _2 = emit4(#210, #72, #247, #241);
+                let _3 = emit4(#235, #2, #49, #192);
+                emit1(#80)
+              // OP_MUL: pop rcx; pop rax; imul rax,rcx; push rax
+              let _0 = emit4(#89, #88, #72, #15);
+              emit3(#175, #193, #80)
+            // OP_SUB: pop rcx; pop rax; sub rax,rcx; cmovb rax,r15; push rax
+            let _0 = emit4(#89, #88, #72, #41);
+            let _1 = emit4(#200, #73, #15, #66);
+            emit2(#199, #80)
+          // OP_ADD: pop rcx; pop rax; add rax,rcx; push rax
+          let _0 = emit3(#89, #88, #72);
+          emit3(#1, #200, #80);
+
+    #9223372036854775808;
+
+// Win64 Epilogue: pop rax; pop r15; pop r14; pop r13; pop r12; pop rbx; ret
+let _ep0 = emit1(#88);                    // pop rax
+let _ep1 = emit4(#65, #95, #65, #94);     // pop r15; pop r14
+let _ep2 = emit4(#65, #93, #65, #92);     // pop r13; pop r12
+let _ep3 = emit2(#91, #195);              // pop rbx; ret
+
+// =========================================================================
+// STAGE 5: Standalone Windows PE32+ .exe Packer (jit_buf -> pe_buf)
+// =========================================================================
+// Reserve 512 bytes for PE32+ headers; start .text at offset 0x200
+let _zpe = ^ #512 #0
+  let i = @0;
+  let _w = store8 b_addr(pe_buf, i) #0;
+  + i #1;
+let _pl0 = ] M_PE_LEN #512;
+
+// Entry Stub at .text+0 (file offset 0x200, RVA 0x1000)
+// sub rsp, 2152
+let _s0 = pe3(#72, #129, #236);
+let _s1 = pe_u32(#2152);
+// Zero mem[0..256]: xor eax,eax; lea rdi,[rsp+32]; mov ecx,256; rep stosq
+let _s2 = pe4(#49, #192, #72, #141);
+let _s3 = pe4(#124, #36, #32, #185);
+let _s4 = pe4(#0, #1, #0, #0);
+let _s5 = pe3(#243, #72, #171);
+
+// VirtualAlloc(0, 8MB, 0x3000, 0x04)
+let _v0 = pe2(#49, #201);                 // xor ecx, ecx
+let _v1 = pe1(#186);                      // mov edx, 0x800000
+let _v2 = pe_u32(#8388608);
+let _v3 = pe2(#65, #184);                 // mov r8d, 0x3000
+let _v4 = pe_u32(#12288);
+let _v5 = pe2(#65, #185);                 // mov r9d, 4
+let _v6 = pe_u32(#4);
+let _v7 = pe2(#255, #21);                 // call [rip + iat_virtualalloc]
+let _pv = ] M_P_VALLOC [ M_PE_LEN;
+let _v8 = pe_u32(#0);
+// Store arena ptr at [rsp+2112] (HostVTable.arena)
+let _v9 = pe4(#72, #137, #132, #36);
+let _va = pe_u32(#2112);
+
+// HostVTable at [rsp+2080]: ctx=0, mem=rsp+32, emit=noop, recv=noop
+let _h0 = pe4(#72, #199, #132, #36);
+let _h1 = pe_u32(#2080);
+let _h2 = pe_u32(#0);
+let _h3 = pe4(#72, #141, #68, #36);       // lea rax, [rsp+32]
+let _h4 = pe1(#32);
+let _h5 = pe4(#72, #137, #132, #36);
+let _h6 = pe_u32(#2088);
+let _h7 = pe3(#72, #141, #5);             // lea rax, [rip + noop]
+let _pn = ] M_P_NOOP [ M_PE_LEN;
+let _h8 = pe_u32(#0);
+let _h9 = pe4(#72, #137, #132, #36);
+let _ha = pe_u32(#2096);
+let _hb = pe4(#72, #137, #132, #36);
+let _hc = pe_u32(#2104);
+
+// Call jit_code(0, rsp+2080)
+let _j0 = pe2(#49, #201);                 // xor ecx, ecx
+let _j1 = pe4(#72, #141, #148, #36);      // lea rdx, [rsp+2080]
+let _j2 = pe_u32(#2080);
+let _j3 = pe1(#232);                      // call jit_code
+let _pj = ] M_P_CALLJIT [ M_PE_LEN;
+let _j4 = pe_u32(#0);
+
+// mov rbx, rax
+let _r0 = pe3(#72, #137, #195);
+// Format rax as decimal + "\r\n" at [rsp+2110]
+let _f0 = pe4(#72, #141, #180, #36);
+let _f1 = pe_u32(#2110);
+let _f2 = pe4(#102, #199, #6, #13);
+let _f3 = pe1(#10);
+let _f4 = pe2(#65, #186);
+let _f5 = pe_u32(#10);
+let _f6 = pe1(#191);
+let _f7 = pe_u32(#2);
+// div loop (21 bytes -> jnz -21 = 0xEB)
+let _d0 = pe4(#49, #210, #73, #247);
+let _d1 = pe4(#242, #128, #194, #48);
+let _d2 = pe4(#72, #255, #206, #136);
+let _d3 = pe4(#22, #255, #199, #72);
+let _d4 = pe4(#133, #192, #117, #236);
+
+// GetStdHandle(-11)
+let _g0 = pe1(#185);
+let _g1 = pe_u32(#4294967285);
+let _g2 = pe2(#255, #21);
+let _ps = ] M_P_STDH [ M_PE_LEN;
+let _g3 = pe_u32(#0);
+
+// WriteFile(rax, rsi, edi, &[rsp+2048], 0)
+let _w0 = pe3(#72, #137, #193);
+let _w1 = pe3(#72, #137, #242);
+let _w2 = pe3(#65, #137, #248);
+let _w3 = pe4(#76, #141, #140, #36);
+let _w4 = pe_u32(#2048);
+let _w5 = pe4(#72, #199, #68, #36);
+let _w6 = pe1(#32);
+let _w7 = pe_u32(#0);
+let _w8 = pe2(#255, #21);
+let _pw = ] M_P_WF [ M_PE_LEN;
+let _w9 = pe_u32(#0);
+
+// ExitProcess(ebx)
+let _x0 = pe2(#137, #217);
+let _x1 = pe2(#255, #21);
+let _px = ] M_P_EXIT [ M_PE_LEN;
+let _x2 = pe_u32(#0);
+
+// stub_noop: xor eax, eax; ret
+let _no = ] M_NOOP_OFF - [ M_PE_LEN #512;
+let _n0 = pe3(#49, #192, #195);
+
+// Copy jit_buf into .text
+let jit_off_in_text = - [ M_PE_LEN #512;
+let _jo = ] M_JIT_OFF jit_off_in_text;
+let jit_len = [ M_JIT_LEN;
+let _cpj = ^ jit_len #0
+  let i = @0;
+  let _w = pe1(load8 b_addr(jit_buf, i));
+  + i #1;
+
+// Compute .text virtual/raw sizes and dynamic idata_rva
+let text_virt = - [ M_PE_LEN #512;
+let text_raw = & + text_virt #511 #4294966784;
+let _tr = ] M_TEXT_RAW text_raw;
+let pad_text = - text_raw text_virt;
+let _pt = ^ pad_text #0
+  let i = @0;
+  let _w = pe1(#0);
+  + i #1;
+
+let idata_rva = & + + #4096 text_raw #4095 #4294963200;
+let _ir = ] M_IDATA_RVA idata_rva;
+
+// Patch .text relative targets (file_off = 512 + text_off, rva = 0x1000 + text_off)
+// IAT layout in .idata: +0x28 ILT (5*8=40B), +0x50 IAT (5*8=40B): 0=ExitProcess, 1=GetStdHandle, 2=WriteFile, 3=VirtualAlloc
+let iat_rva = + idata_rva #80;
+let _p0 = emit_u32_at(pe_buf, [ M_P_NOOP, - [ M_NOOP_OFF + - [ M_P_NOOP #512 #4);
+let _p1 = emit_u32_at(pe_buf, [ M_P_CALLJIT, - [ M_JIT_OFF + - [ M_P_CALLJIT #512 #4);
+let _p2 = emit_u32_at(pe_buf, [ M_P_EXIT, - iat_rva + + #4096 - [ M_P_EXIT #512 #4);
+let _p3 = emit_u32_at(pe_buf, [ M_P_STDH, - + iat_rva #8 + + #4096 - [ M_P_STDH #512 #4);
+let _p4 = emit_u32_at(pe_buf, [ M_P_WF, - + iat_rva #16 + + #4096 - [ M_P_WF #512 #4);
+let _p5 = emit_u32_at(pe_buf, [ M_P_VALLOC, - + iat_rva #24 + + #4096 - [ M_P_VALLOC #512 #4);
+
+// Build 512-byte .idata section at current pe_len
+let idata_file_off = [ M_PE_LEN;
+let _zid = ^ #512 #0
+  let i = @0;
+  let _w = pe1(#0);
+  + i #1;
+
+// IDT[0]: ILT=+0x28(40), Name=+0x78(120), IAT=+0x50(80)
+let _i0 = emit_u32_at(pe_buf, idata_file_off, + idata_rva #40);
+let _i1 = emit_u32_at(pe_buf, + idata_file_off #12, + idata_rva #120);
+let _i2 = emit_u32_at(pe_buf, + idata_file_off #16, + idata_rva #80);
+
+// Hint/Name RVAs: +0x88(136) ExitProcess, +0x96(150) GetStdHandle, +0xA6(166) WriteFile, +0xB2(178) VirtualAlloc
+let _l0 = emit_u64_at(pe_buf, + idata_file_off #40, + idata_rva #136);
+let _l1 = emit_u64_at(pe_buf, + idata_file_off #48, + idata_rva #150);
+let _l2 = emit_u64_at(pe_buf, + idata_file_off #56, + idata_rva #166);
+let _l3 = emit_u64_at(pe_buf, + idata_file_off #64, + idata_rva #178);
+let _a0 = emit_u64_at(pe_buf, + idata_file_off #80, + idata_rva #136);
+let _a1 = emit_u64_at(pe_buf, + idata_file_off #88, + idata_rva #150);
+let _a2 = emit_u64_at(pe_buf, + idata_file_off #96, + idata_rva #166);
+let _a3 = emit_u64_at(pe_buf, + idata_file_off #104, + idata_rva #178);
+
+// "kernel32.dll\0" at +120
+let _k0 = emit_u64_at(pe_buf, + idata_file_off #120, #3617354108609127787); // "kernel32"
+let _k1 = emit_u32_at(pe_buf, + idata_file_off #128, #1819042862);          // ".dll"
+// "ExitProcess\0" at +138
+let _e0 = emit_u64_at(pe_buf, + idata_file_off #138, #7165071222045767749); // "ExitProc"
+let _e1 = emit_u32_at(pe_buf, + idata_file_off #146, #7566181);             // "ess\0"
+// "GetStdHandle\0" at +152
+let _g0 = emit_u64_at(pe_buf, + idata_file_off #152, #7009963270781297991); // "GetStdHa"
+let _g1 = emit_u32_at(pe_buf, + idata_file_off #160, #1701602414);          // "ndle"
+// "WriteFile\0" at +168
+let _w0 = emit_u64_at(pe_buf, + idata_file_off #168, #7811852430209544791); // "WriteFil"
+let _w1 = emit_u16_at(pe_buf, + idata_file_off #176, #101);                 // "e\0"
+// "VirtualAlloc\0" at +180
+let _v0 = emit_u64_at(pe_buf, + idata_file_off #180, #4714250067042789718); // "VirtualA"
+let _v1 = emit_u32_at(pe_buf, + idata_file_off #188, #1668246636);          // "lloc"
+
+// Fill PE32+ Headers at pe_buf[0..512]
+let size_of_image = & + + idata_rva #512 #4095 #4294963200;
+let _mz = emit_u16_at(pe_buf, #0, #23117);               // "MZ"
+let _lf = emit_u32_at(pe_buf, #60, #64);                 // e_lfanew = 0x40
+let _pe = emit_u32_at(pe_buf, #64, #17744);              // "PE\0\0"
+let _mc = emit_u16_at(pe_buf, #68, #34404);              // AMD64 (0x8664)
+let _ns = emit_u16_at(pe_buf, #70, #2);                  // 2 sections
+let _so = emit_u16_at(pe_buf, #84, #240);                // SizeOfOptionalHeader
+let _ch = emit_u16_at(pe_buf, #86, #34);                 // EXECUTABLE | LAA
+// Optional Header at 88 (0x58)
+let _mg = emit_u16_at(pe_buf, #88, #523);                // PE32+ (0x020B)
+let _sc = emit_u32_at(pe_buf, #92, text_raw);            // SizeOfCode
+let _ep = emit_u32_at(pe_buf, #104, #4096);              // AddressOfEntryPoint = 0x1000
+let _bc = emit_u32_at(pe_buf, #108, #4096);              // BaseOfCode = 0x1000
+let _ib = emit_u64_at(pe_buf, #112, #5368709120);        // ImageBase = 0x140000000
+let _sa = emit_u32_at(pe_buf, #120, #4096);              // SectionAlignment
+let _fa = emit_u32_at(pe_buf, #124, #512);               // FileAlignment
+let _os = emit_u16_at(pe_buf, #128, #6);                 // MajorOSVersion
+let _ss = emit_u16_at(pe_buf, #136, #6);                 // MajorSubsystemVersion
+let _si = emit_u32_at(pe_buf, #144, size_of_image);      // SizeOfImage
+let _sh = emit_u32_at(pe_buf, #148, #512);               // SizeOfHeaders
+let _su = emit_u16_at(pe_buf, #156, #3);                 // Windows CUI
+let _dl = emit_u16_at(pe_buf, #158, #33120);             // DllCharacteristics (0x8160)
+let _sr = emit_u64_at(pe_buf, #160, #1048576);           // StackReserve
+let _sk = emit_u64_at(pe_buf, #168, #4096);              // StackCommit
+let _hr = emit_u64_at(pe_buf, #176, #1048576);           // HeapReserve
+let _hk = emit_u64_at(pe_buf, #184, #4096);              // HeapCommit
+let _nr = emit_u32_at(pe_buf, #196, #16);                // NumberOfRvaAndSizes
+// DataDirectory[1] = Import Table (at 88+112+8 = 208), DataDirectory[12] = IAT (at 88+112+96 = 296)
+let _d1 = emit_u32_at(pe_buf, #208, idata_rva);
+let _d2 = emit_u32_at(pe_buf, #212, #40);
+let _d3 = emit_u32_at(pe_buf, #296, iat_rva);
+let _d4 = emit_u32_at(pe_buf, #300, #40);
+// Section Header 0: .text at 88+240 = 328
+let _t0 = emit_u64_at(pe_buf, #328, #500236121134);      // ".text\0\0\0"
+let _t1 = emit_u32_at(pe_buf, #336, text_virt);
+let _t2 = emit_u32_at(pe_buf, #340, #4096);
+let _t3 = emit_u32_at(pe_buf, #344, text_raw);
+let _t4 = emit_u32_at(pe_buf, #348, #512);
+let _t5 = emit_u32_at(pe_buf, #364, #1610612768);        // 0x60000020
+// Section Header 1: .idata at 368
+let _i0 = emit_u64_at(pe_buf, #368, #107152478071086);   // ".idata\0\0"
+let _i1 = emit_u32_at(pe_buf, #376, #196);
+let _i2 = emit_u32_at(pe_buf, #380, idata_rva);
+let _i3 = emit_u32_at(pe_buf, #384, #512);
+let _i4 = emit_u32_at(pe_buf, #388, + #512 text_raw);
+let _i5 = emit_u32_at(pe_buf, #404, #3221225536);        // 0xC0000040
+
+// =========================================================================
+// STAGE 6: Write <output.exe> via OS RPC 10 & Print Status via OS RPC 19
+// =========================================================================
+let total_pe = [ M_PE_LEN;
+let _tx_wr = !10 rpc_fwrite(out_path_buf, pe_buf, total_pe);
+let written = & ~11 #65535;
+
+// Print "K0C_SELF OK\n"
+let _m0 = emit_u64_at(msg_buf, #0, #5065499905267806283); // "K0C_SELF"
+let _m1 = emit_u32_at(msg_buf, #8, #172707616);           // " OK\n"
+let _tx_ok = !10 rpc_stdout(msg_buf, #12);
+
+// Return total bytes written to <output.exe>
+written

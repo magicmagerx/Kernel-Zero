@@ -314,10 +314,10 @@ pub fn build_pe32_plus_bytes(jit_code: &[u8], init_mem: &[(usize, u64)]) -> Vec<
     text.extend_from_slice(&[0x31, 0xDB]); // xor ebx, ebx (count = 0)
     let cli_loop = text.len();
     text.extend_from_slice(&[0x39, 0xCB]); // cmp ebx, ecx
-    text.extend_from_slice(&[0x73, 0x0C]); // jae +12 (to done)
+    text.extend_from_slice(&[0x73, 0x0E]); // jae +12 (to done)
     text.extend_from_slice(&[0x8A, 0x04, 0x1E]); // mov al, [rsi + rbx]
     text.extend_from_slice(&[0x84, 0xC0]); // test al, al
-    text.extend_from_slice(&[0x74, 0x05]); // jz +5 (to done)
+    text.extend_from_slice(&[0x74, 0x07]); // jz +5 (to done)
     text.extend_from_slice(&[0x88, 0x04, 0x1F]); // mov [rdi + rbx], al
     text.extend_from_slice(&[0xFF, 0xC3]); // inc ebx
     let cli_jmp_rel = (cli_loop as isize) - ((text.len() + 2) as isize);

@@ -1013,11 +1013,11 @@ impl<'a> SsaEmitter<'a> {
                         idx,
                     } => {
                         let iloc = self.loc(idx);
-                        if vreg == PHYS_R11 {
-                            self.emit_push(PHYS_RAX);
-                            self.emit_mov_rr(true, PHYS_RAX, PHYS_R11);
+                        if let Loc::Spill(vs) = vloc {
                             self.load_loc_to_reg(iloc, PHYS_R11);
                             self.buf.extend_from_slice(&[0x41, 0x81, 0xE3, 0xFF, 0x00, 0x00, 0x00]);
+                            self.emit_push(PHYS_RAX);
+                            self.emit_load_spill(PHYS_RAX, vs);
                             self.buf.extend_from_slice(&[0x4B, 0x89, 0x04, 0xDF]); // mov [r15 + r11*8], rax
                             self.emit_pop(PHYS_RAX);
                         } else {
@@ -1034,11 +1034,11 @@ impl<'a> SsaEmitter<'a> {
                         idx,
                     } => {
                         let iloc = self.loc(idx);
-                        if vreg == PHYS_R11 {
-                            self.emit_push(PHYS_RAX);
-                            self.emit_mov_rr(true, PHYS_RAX, PHYS_R11);
+                        if let Loc::Spill(vs) = vloc {
                             self.load_loc_to_reg(iloc, PHYS_R11);
                             self.buf.extend_from_slice(&[0x41, 0x81, 0xE3, 0xFF, 0xFF, 0x0F, 0x00]);
+                            self.emit_push(PHYS_RAX);
+                            self.emit_load_spill(PHYS_RAX, vs);
                             self.buf.extend_from_slice(&[0x4B, 0x89, 0x44, 0xDD, 0x00]); // mov [r13 + r11*8 + 0], rax
                             self.emit_pop(PHYS_RAX);
                         } else {
@@ -1066,11 +1066,11 @@ impl<'a> SsaEmitter<'a> {
                         idx,
                     } => {
                         let iloc = self.loc(idx);
-                        if vreg == PHYS_R11 {
-                            self.emit_push(PHYS_RAX);
-                            self.emit_mov_rr(true, PHYS_RAX, PHYS_R11);
+                        if let Loc::Spill(vs) = vloc {
                             self.load_loc_to_reg(iloc, PHYS_R11);
                             self.buf.extend_from_slice(&[0x41, 0x81, 0xE3, 0xFF, 0xFF, 0x7F, 0x00]);
+                            self.emit_push(PHYS_RAX);
+                            self.emit_load_spill(PHYS_RAX, vs);
                             self.buf.extend_from_slice(&[0x43, 0x88, 0x44, 0x1D, 0x00]); // mov byte [r13 + r11 + 0], al
                             self.emit_pop(PHYS_RAX);
                         } else {

@@ -178,6 +178,20 @@ fn cmd_run(
 }
 
 fn main() {
+    let builder = std::thread::Builder::new()
+        .name("k0-main".into())
+        .stack_size(32 * 1024 * 1024);
+    match builder.spawn(run_main) {
+        Ok(h) => {
+            if let Err(e) = h.join() {
+                std::panic::resume_unwind(e);
+            }
+        }
+        Err(_) => run_main(),
+    }
+}
+
+fn run_main() {
     let args: Vec<String> = env::args().collect();
     let res = match args.get(1).map(|s| s.as_str()) {
         Some("--version") | Some("-V") => {
