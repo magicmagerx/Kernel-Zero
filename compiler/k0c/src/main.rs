@@ -422,8 +422,10 @@ fn cmd_test_arm64_native() -> Result<(), String> {
             || native_arena != vm_arena
             || native_events != vm_events
         {
+            let mem_diff = (0..256).find(|&i| native_mem[i] != vm_mem[i]).map(|i| format!("mem[{i}]: native={} vm={}", native_mem[i], vm_mem[i]));
+            let arena_diff = (0..vm_arena.len()).find(|&i| native_arena[i] != vm_arena[i]).map(|i| format!("arena[{i}]: native={} vm={}", native_arena[i], vm_arena[i]));
             return Err(format!(
-                "native ARM64 golden {name} mismatch: native=({native_val}, {native_mem0}, {native_events:?}) VM=({vm_val}, {}, {vm_events:?})",
+                "native ARM64 golden {name} mismatch: native=({native_val}, {native_mem0}, {native_events:?}) VM=({vm_val}, {}, {vm_events:?}) mem_diff={mem_diff:?} arena_diff={arena_diff:?}",
                 vm_mem[0]
             ));
         }
