@@ -1,5 +1,45 @@
 use crate::ast::Expr;
-use crate::jit_x64::{has_io_or_loop, match_dot_loop, max_spill_depth, uses_frame};
+use crate::jit_x64::{has_io_or_loop, match_dot_loop, uses_frame};
+
+fn arm64_max_spill_depth(expr: &Expr) -> usize {
+    match expr {
+        Expr::Var(_) | Expr::Lit(_) | Expr::Recv(_) => 0,
+        Expr::Add(e1, e2)
+        | Expr::Sub(e1, e2)
+        | Expr::Mul(e1, e2)
+        | Expr::Store(e1, e2)
+        | Expr::ArenaStore(e1, e2)
+        | Expr::ArenaStore8(e1, e2)
+        | Expr::Eq(e1, e2)
+        | Expr::Band(e1, e2)
+        | Expr::Bor(e1, e2)
+        | Expr::Shr(e1, e2)
+        | Expr::Div(e1, e2)
+        | Expr::Mod(e1, e2) => arm64_max_spill_depth(e1).max(1 + arm64_max_spill_depth(e2)),
+        Expr::Ifz(c, t, f) => arm64_max_spill_depth(c)
+            .max(arm64_max_spill_depth(t))
+            .max(arm64_max_spill_depth(f)),
+        Expr::Emit(_, e) | Expr::Load(e) | Expr::ArenaLoad(e) | Expr::ArenaLoad8(e) => {
+            arm64_max_spill_depth(e)
+        }
+        Expr::App(f, a) => {
+            if match_dot_loop(expr).is_some() {
+                0
+            } else if let Expr::Lam(_, _, body) = f.as_ref() {
+                arm64_max_spill_depth(a).max(1 + arm64_max_spill_depth(body))
+            } else {
+                0
+            }
+        }
+        Expr::Loop(n, init, body) | Expr::WhileBounded(n, init, body) => arm64_max_spill_depth(n)
+            .max(1 + arm64_max_spill_depth(init))
+            .max(2 + arm64_max_spill_depth(body)),
+        Expr::ArenaDot(n, wb, xb) => arm64_max_spill_depth(n)
+            .max(1 + arm64_max_spill_depth(wb))
+            .max(3 + arm64_max_spill_depth(xb)),
+        Expr::Lam(_, _, _) => 0,
+    }
+}
 
 #[derive(Clone, Copy)]
 pub enum ArmEnvLoc {
@@ -563,7 +603,7 @@ pub fn compile_to_arm64_words(expr: &Expr) -> Result<Vec<u32>, String> {
         other => (other, Vec::new()),
     };
 
-    let spills = max_spill_depth(body);
+    let spills = arm64_max_spill_depth(body);
     let need_frame = spills > 0 || uses_frame(body) || matches!(expr, Expr::Lam(_, _, _));
     let mut asm = Arm64Asm::new(initial_env);
 
