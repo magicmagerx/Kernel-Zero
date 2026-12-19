@@ -429,6 +429,9 @@ impl Arm64Asm {
                     self.emit_sub_imm(11, 11, 1);
                     self.emit_b_to(head);
                     self.patch_cb(done);
+                    // Preserve VM mk_dot_loop side-effect: mem[254] = count
+                    self.emit_mov_imm(9, count);
+                    self.emit_str_uoff(9, 21, 254);
                     return Ok(());
                 }
                 match f.as_ref() {
