@@ -16,7 +16,8 @@ fn collect_channels(expr: &Expr, in_mask: &mut u64, out_mask: &mut u64) -> Resul
         | Expr::Mod(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => {
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => {
             collect_channels(a, in_mask, out_mask)?;
             collect_channels(b, in_mask, out_mask)
         }
@@ -28,7 +29,7 @@ fn collect_channels(expr: &Expr, in_mask: &mut u64, out_mask: &mut u64) -> Resul
             collect_channels(t, in_mask, out_mask)?;
             collect_channels(f, in_mask, out_mask)
         }
-        Expr::Lam(_, _, body) | Expr::Load(body) | Expr::ArenaLoad(body) => {
+        Expr::Lam(_, _, body) | Expr::Load(body) | Expr::ArenaLoad(body) | Expr::ArenaLoad8(body) => {
             collect_channels(body, in_mask, out_mask)
         }
         Expr::Recv(ch) => {

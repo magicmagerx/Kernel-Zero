@@ -272,6 +272,11 @@ impl Arm64SimState {
                 let rn = ((w >> 5) & 31) as usize;
                 let rd = (w & 31) as usize;
                 self.set_reg(rd, self.get_reg(rn) & 0xFFFFF);
+            } else if (w & 0xFFFF_FC00) == 0x9240_5800 {
+                // AND Xd, Xn, #0x7FFFFF
+                let rn = ((w >> 5) & 31) as usize;
+                let rd = (w & 31) as usize;
+                self.set_reg(rd, self.get_reg(rn) & 0x7F_FFFF);
             } else if (w & 0xFFE0_FC00) == 0xAA00_0000 {
                 // ORR reg (includes MOV when rn==31)
                 let rm = ((w >> 16) & 31) as usize;
@@ -348,6 +353,28 @@ impl Arm64SimState {
                 let rt = (w & 31) as usize;
                 let addr = self.get_reg(rn) + self.get_reg(rm) * 8;
                 self.write_u64_addr(addr, self.get_reg(rt))?;
+            } else if (w & 0xFFE0_FC00) == 0x3860_6800 {
+                // LDRB Wt, [Xn, Xm]
+                let rm = ((w >> 16) & 31) as usize;
+                let rn = ((w >> 5) & 31) as usize;
+                let rt = (w & 31) as usize;
+                let addr = self.get_reg(rn) + self.get_reg(rm);
+                let aligned = addr & !7u64;
+                let sh = ((addr & 7) * 8) as u32;
+                let word = self.read_u64_addr(aligned)?;
+                self.set_reg(rt, (word >> sh) & 0xFF);
+            } else if (w & 0xFFE0_FC00) == 0x3820_6800 {
+                // STRB Wt, [Xn, Xm]
+                let rm = ((w >> 16) & 31) as usize;
+                let rn = ((w >> 5) & 31) as usize;
+                let rt = (w & 31) as usize;
+                let addr = self.get_reg(rn) + self.get_reg(rm);
+                let aligned = addr & !7u64;
+                let sh = ((addr & 7) * 8) as u32;
+                let old = self.read_u64_addr(aligned)?;
+                let b = self.get_reg(rt) & 0xFF;
+                let updated = (old & !(0xFFu64 << sh)) | (b << sh);
+                self.write_u64_addr(aligned, updated)?;
             } else if (w & 0xFFC0_0000) == 0xA980_0000 {
                 // STP pre-index
                 let imm7 = (((w >> 15) & 0x7F) as i32) << 25 >> 25;

@@ -951,6 +951,30 @@ impl<'a> SsaEmitter<'a> {
                         self.emit_u8((3 << 6) | ((PHYS_R11 & 7) << 3) | (PHYS_R13 & 7));
                         self.emit_u8(0);
                     }
+                    MemAddr::Const {
+                        space: MemSpace::ArenaByte,
+                        slot,
+                    } => {
+                        let disp = slot & 0x7F_FFFF;
+                        self.emit_u8(Self::rex(false, dreg, 0, PHYS_R13));
+                        self.emit_u8(0x0F);
+                        self.emit_u8(0xB6);
+                        self.emit_u8(0x85 | ((dreg & 7) << 3));
+                        self.emit_u32(disp);
+                    }
+                    MemAddr::Indexed {
+                        space: MemSpace::ArenaByte,
+                        idx,
+                    } => {
+                        self.load_loc_to_reg(self.loc(idx), PHYS_R11);
+                        self.buf.extend_from_slice(&[0x41, 0x81, 0xE3, 0xFF, 0xFF, 0x7F, 0x00]); // and r11d, 0x7FFFFF
+                        self.emit_u8(Self::rex(false, dreg, PHYS_R11, PHYS_R13));
+                        self.emit_u8(0x0F);
+                        self.emit_u8(0xB6);
+                        self.emit_u8(Self::modrm(1, dreg, 4));
+                        self.emit_u8(((PHYS_R11 & 7) << 3) | (PHYS_R13 & 7));
+                        self.emit_u8(0);
+                    }
                 }
                 self.store_reg_to_loc(dreg, dloc);
             }
@@ -1024,6 +1048,38 @@ impl<'a> SsaEmitter<'a> {
                             self.emit_u8(0x89);
                             self.emit_u8(Self::modrm(1, vreg, 4));
                             self.emit_u8((3 << 6) | ((PHYS_R11 & 7) << 3) | (PHYS_R13 & 7));
+                            self.emit_u8(0);
+                        }
+                    }
+                    MemAddr::Const {
+                        space: MemSpace::ArenaByte,
+                        slot,
+                    } => {
+                        let disp = slot & 0x7F_FFFF;
+                        self.emit_u8(Self::rex(false, vreg, 0, PHYS_R13));
+                        self.emit_u8(0x88);
+                        self.emit_u8(0x85 | ((vreg & 7) << 3));
+                        self.emit_u32(disp);
+                    }
+                    MemAddr::Indexed {
+                        space: MemSpace::ArenaByte,
+                        idx,
+                    } => {
+                        let iloc = self.loc(idx);
+                        if vreg == PHYS_R11 {
+                            self.emit_push(PHYS_RAX);
+                            self.emit_mov_rr(true, PHYS_RAX, PHYS_R11);
+                            self.load_loc_to_reg(iloc, PHYS_R11);
+                            self.buf.extend_from_slice(&[0x41, 0x81, 0xE3, 0xFF, 0xFF, 0x7F, 0x00]);
+                            self.buf.extend_from_slice(&[0x43, 0x88, 0x44, 0x1D, 0x00]); // mov byte [r13 + r11 + 0], al
+                            self.emit_pop(PHYS_RAX);
+                        } else {
+                            self.load_loc_to_reg(iloc, PHYS_R11);
+                            self.buf.extend_from_slice(&[0x41, 0x81, 0xE3, 0xFF, 0xFF, 0x7F, 0x00]);
+                            self.emit_u8(Self::rex(false, vreg, PHYS_R11, PHYS_R13));
+                            self.emit_u8(0x88);
+                            self.emit_u8(Self::modrm(1, vreg, 4));
+                            self.emit_u8(((PHYS_R11 & 7) << 3) | (PHYS_R13 & 7));
                             self.emit_u8(0);
                         }
                     }

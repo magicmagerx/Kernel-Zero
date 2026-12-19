@@ -71,6 +71,11 @@ pub fn rewrite_recv_to_var0(expr: &Expr, ch: u64, depth: u64) -> Expr {
             Box::new(rewrite_recv_to_var0(i, ch, depth)),
             Box::new(rewrite_recv_to_var0(v, ch, depth)),
         ),
+        Expr::ArenaLoad8(idx) => Expr::ArenaLoad8(Box::new(rewrite_recv_to_var0(idx, ch, depth))),
+        Expr::ArenaStore8(i, v) => Expr::ArenaStore8(
+            Box::new(rewrite_recv_to_var0(i, ch, depth)),
+            Box::new(rewrite_recv_to_var0(v, ch, depth)),
+        ),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(rewrite_recv_to_var0(n, ch, depth)),
             Box::new(rewrite_recv_to_var0(wb, ch, depth)),
@@ -151,6 +156,11 @@ pub fn rewrite_emit_to_val(expr: &Expr, ch: u64) -> Expr {
             Box::new(rewrite_emit_to_val(i, ch)),
             Box::new(rewrite_emit_to_val(v, ch)),
         ),
+        Expr::ArenaLoad8(idx) => Expr::ArenaLoad8(Box::new(rewrite_emit_to_val(idx, ch))),
+        Expr::ArenaStore8(i, v) => Expr::ArenaStore8(
+            Box::new(rewrite_emit_to_val(i, ch)),
+            Box::new(rewrite_emit_to_val(v, ch)),
+        ),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(rewrite_emit_to_val(n, ch)),
             Box::new(rewrite_emit_to_val(wb, ch)),
@@ -176,6 +186,7 @@ pub fn max_spill_depth(expr: &Expr) -> usize {
         | Expr::Mul(e1, e2)
         | Expr::Store(e1, e2)
         | Expr::ArenaStore(e1, e2)
+        | Expr::ArenaStore8(e1, e2)
         | Expr::Eq(e1, e2)
         | Expr::Band(e1, e2)
         | Expr::Bor(e1, e2)
@@ -183,7 +194,7 @@ pub fn max_spill_depth(expr: &Expr) -> usize {
         | Expr::Div(e1, e2)
         | Expr::Mod(e1, e2) => max_spill_depth(e1).max(1 + max_spill_depth(e2)),
         Expr::Ifz(c, t, f) => max_spill_depth(c).max(max_spill_depth(t)).max(max_spill_depth(f)),
-        Expr::Emit(_, e) | Expr::Load(e) | Expr::ArenaLoad(e) => max_spill_depth(e),
+        Expr::Emit(_, e) | Expr::Load(e) | Expr::ArenaLoad(e) | Expr::ArenaLoad8(e) => max_spill_depth(e),
         Expr::App(f, a) => match f.as_ref() {
             Expr::Lam(_, _, body) => max_spill_depth(a).max(1 + max_spill_depth(body)),
             _ => 0,

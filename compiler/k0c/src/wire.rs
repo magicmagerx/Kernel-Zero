@@ -205,6 +205,15 @@ fn encode_expr_into(expr: &Expr, out: &mut Vec<u8>) {
             encode_expr_into(idx, out);
             encode_expr_into(val, out);
         }
+        Expr::ArenaLoad8(idx) => {
+            out.push(23);
+            encode_expr_into(idx, out);
+        }
+        Expr::ArenaStore8(idx, val) => {
+            out.push(24);
+            encode_expr_into(idx, out);
+            encode_expr_into(val, out);
+        }
         Expr::ArenaDot(n, wb, xb) => {
             out.push(19);
             encode_expr_into(n, out);
@@ -311,6 +320,15 @@ fn decode_expr_at(bytes: &[u8], pos: &mut usize) -> Result<Expr, String> {
             let i = decode_expr_at(bytes, pos)?;
             let v = decode_expr_at(bytes, pos)?;
             Ok(Expr::ArenaStore(Box::new(i), Box::new(v)))
+        }
+        23 => {
+            let idx = decode_expr_at(bytes, pos)?;
+            Ok(Expr::ArenaLoad8(Box::new(idx)))
+        }
+        24 => {
+            let i = decode_expr_at(bytes, pos)?;
+            let v = decode_expr_at(bytes, pos)?;
+            Ok(Expr::ArenaStore8(Box::new(i), Box::new(v)))
         }
         19 => {
             let n = decode_expr_at(bytes, pos)?;

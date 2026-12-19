@@ -171,6 +171,9 @@ fn cmd_test_arm64() -> Result<(), String> {
         ("arenaDot64Bit(4,0,16)", r"$\N1 $\N1 M#4#0#16 }#16#3 }#0#4294967298", 0, Some((12884901894, 0, 0))),
         ("whileBoundedEarly", r"W #100 #9223372036854775808 ? - #5 & a #1023 & a #1023 | + & a #1023 #1 #9223372036854775808", 0, Some((5, 0, 0))),
         ("illegalPureArena", r"\N0 {#0", 0, None),
+        ("arenaByteEndian", r"$\N1 + * B#1 #256 B#0 }#0 #4660", 0, Some((4660, 0, 0))),
+        ("arenaStore8Trunc", r"$\N1 $\N1 + B#8 B#9 S#9 #266 S#8 #321", 0, Some((75, 0, 0))),
+        ("illegalPureArenaByte", r"\N0 B#0", 0, None),
     ];
     let mut gamma = Vec::new();
     let mut golden_pass = 0usize;
@@ -379,6 +382,8 @@ fn cmd_test_arm64_native() -> Result<(), String> {
         ("arenaStoreLoad", r"$\N1 {#1048576 }#0 #77", 0),
         ("arenaDot64Bit(4,0,16)", r"$\N1 $\N1 M#4#0#16 }#16#3 }#0#4294967298", 0),
         ("whileBoundedEarly", r"W #100 #9223372036854775808 ? - #5 & a #1023 & a #1023 | + & a #1023 #1 #9223372036854775808", 0),
+        ("arenaByteEndian", r"$\N1 + * B#1 #256 B#0 }#0 #4660", 0),
+        ("arenaStore8Trunc", r"$\N1 $\N1 + B#8 B#9 S#9 #266 S#8 #321", 0),
     ];
     let mut golden_pass = 0usize;
     for (name, wire, oracle) in golden_wires {
@@ -784,6 +789,24 @@ fn cmd_test_golden() -> Result<(), String> {
         GoldenCase {
             name: "illegalPureArena",
             wire: r"\N0 {#0",
+            oracle_val: 0,
+            expected: None,
+        },
+        GoldenCase {
+            name: "arenaByteEndian",
+            wire: r"$\N1 + * B#1 #256 B#0 }#0 #4660",
+            oracle_val: 0,
+            expected: Some((Eff::State, Ty::Nat, 4660, vec![], 0)),
+        },
+        GoldenCase {
+            name: "arenaStore8Trunc",
+            wire: r"$\N1 $\N1 + B#8 B#9 S#9 #266 S#8 #321",
+            oracle_val: 0,
+            expected: Some((Eff::State, Ty::Nat, 75, vec![], 0)),
+        },
+        GoldenCase {
+            name: "illegalPureArenaByte",
+            wire: r"\N0 B#0",
             oracle_val: 0,
             expected: None,
         },
@@ -1813,7 +1836,7 @@ struct CachedKernel {
 
 fn expr_uses_arena(expr: &Expr) -> bool {
     match expr {
-        Expr::ArenaLoad(_) | Expr::ArenaStore(_, _) | Expr::ArenaDot(_, _, _) => true,
+        Expr::ArenaLoad(_) | Expr::ArenaStore(_, _) | Expr::ArenaLoad8(_) | Expr::ArenaStore8(_, _) | Expr::ArenaDot(_, _, _) => true,
         Expr::Var(_) | Expr::Lit(_) | Expr::Recv(_) => false,
         Expr::Emit(_, e) | Expr::Load(e) | Expr::Lam(_, _, e) => expr_uses_arena(e),
         Expr::Add(a, b)

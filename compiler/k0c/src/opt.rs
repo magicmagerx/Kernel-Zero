@@ -42,6 +42,10 @@ pub fn shift_up(d: u64, c: u64, expr: &Expr) -> Expr {
         Expr::ArenaStore(idx, val) => {
             Expr::ArenaStore(Box::new(shift_up(d, c, idx)), Box::new(shift_up(d, c, val)))
         }
+        Expr::ArenaLoad8(idx) => Expr::ArenaLoad8(Box::new(shift_up(d, c, idx))),
+        Expr::ArenaStore8(idx, val) => {
+            Expr::ArenaStore8(Box::new(shift_up(d, c, idx)), Box::new(shift_up(d, c, val)))
+        }
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(shift_up(d, c, n)),
             Box::new(shift_up(d, c, wb)),
@@ -103,6 +107,10 @@ pub fn subst(k: u64, s: &Expr, expr: &Expr) -> Expr {
         Expr::ArenaLoad(idx) => Expr::ArenaLoad(Box::new(subst(k, s, idx))),
         Expr::ArenaStore(idx, val) => {
             Expr::ArenaStore(Box::new(subst(k, s, idx)), Box::new(subst(k, s, val)))
+        }
+        Expr::ArenaLoad8(idx) => Expr::ArenaLoad8(Box::new(subst(k, s, idx))),
+        Expr::ArenaStore8(idx, val) => {
+            Expr::ArenaStore8(Box::new(subst(k, s, idx)), Box::new(subst(k, s, val)))
         }
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(subst(k, s, n)),
@@ -175,12 +183,13 @@ fn ast_size(e: &Expr) -> usize {
         | Expr::Shr(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => 1 + ast_size(a) + ast_size(b),
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => 1 + ast_size(a) + ast_size(b),
         Expr::Ifz(a, b, c)
         | Expr::Loop(a, b, c)
         | Expr::WhileBounded(a, b, c)
         | Expr::ArenaDot(a, b, c) => 1 + ast_size(a) + ast_size(b) + ast_size(c),
-        Expr::Lam(_, _, b) | Expr::Emit(_, b) | Expr::Load(b) | Expr::ArenaLoad(b) => {
+        Expr::Lam(_, _, b) | Expr::Emit(_, b) | Expr::Load(b) | Expr::ArenaLoad(b) | Expr::ArenaLoad8(b) => {
             1 + ast_size(b)
         }
     }
@@ -332,6 +341,10 @@ fn optimize_core(expr: &Expr) -> Expr {
         Expr::ArenaStore(idx, val) => {
             Expr::ArenaStore(Box::new(optimize_core(idx)), Box::new(optimize_core(val)))
         }
+        Expr::ArenaLoad8(idx) => Expr::ArenaLoad8(Box::new(optimize_core(idx))),
+        Expr::ArenaStore8(idx, val) => {
+            Expr::ArenaStore8(Box::new(optimize_core(idx)), Box::new(optimize_core(val)))
+        }
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(optimize_core(n)),
             Box::new(optimize_core(wb)),
@@ -470,6 +483,11 @@ fn replace_at_depth0(e: &Expr, target: &Expr, repl: &Expr) -> Expr {
             Box::new(replace_at_depth0(idx, target, repl)),
             Box::new(replace_at_depth0(v, target, repl)),
         ),
+        Expr::ArenaLoad8(idx) => Expr::ArenaLoad8(Box::new(replace_at_depth0(idx, target, repl))),
+        Expr::ArenaStore8(idx, v) => Expr::ArenaStore8(
+            Box::new(replace_at_depth0(idx, target, repl)),
+            Box::new(replace_at_depth0(v, target, repl)),
+        ),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(replace_at_depth0(n, target, repl)),
             Box::new(replace_at_depth0(wb, target, repl)),
@@ -506,7 +524,8 @@ fn find_loop_invariant(e: &Expr, best: &mut Option<(usize, Expr)>) {
         | Expr::Shr(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => {
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => {
             find_loop_invariant(a, best);
             find_loop_invariant(b, best);
         }
@@ -515,7 +534,7 @@ fn find_loop_invariant(e: &Expr, best: &mut Option<(usize, Expr)>) {
             find_loop_invariant(t, best);
             find_loop_invariant(f, best);
         }
-        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) => find_loop_invariant(v, best),
+        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) => find_loop_invariant(v, best),
         _ => {}
     }
 }
@@ -544,6 +563,10 @@ fn licm_pass(expr: &Expr) -> Expr {
         Expr::ArenaLoad(idx) => Expr::ArenaLoad(Box::new(licm_pass(idx))),
         Expr::ArenaStore(idx, v) => {
             Expr::ArenaStore(Box::new(licm_pass(idx)), Box::new(licm_pass(v)))
+        }
+        Expr::ArenaLoad8(idx) => Expr::ArenaLoad8(Box::new(licm_pass(idx))),
+        Expr::ArenaStore8(idx, v) => {
+            Expr::ArenaStore8(Box::new(licm_pass(idx)), Box::new(licm_pass(v)))
         }
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(licm_pass(n)),
@@ -606,7 +629,8 @@ fn collect_pure_counts(e: &Expr, counts: &mut HashMap<String, (usize, usize, Exp
         | Expr::Shr(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => {
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => {
             collect_pure_counts(a, counts);
             collect_pure_counts(b, counts);
         }
@@ -614,7 +638,7 @@ fn collect_pure_counts(e: &Expr, counts: &mut HashMap<String, (usize, usize, Exp
             // Only count condition at this level; branches are CSE'd locally.
             collect_pure_counts(c, counts);
         }
-        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) => collect_pure_counts(v, counts),
+        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) => collect_pure_counts(v, counts),
         Expr::ArenaDot(a, b, c) => {
             collect_pure_counts(a, counts);
             collect_pure_counts(b, counts);

@@ -104,7 +104,7 @@ pub fn typecheck(gamma: &mut Vec<Ty>, expr: &Expr) -> Option<(Eff, Ty)> {
                 None
             }
         }
-        Expr::ArenaLoad(idx) => {
+        Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) => {
             let (eff, ti) = typecheck(gamma, idx)?;
             if ti == Ty::Nat {
                 Some((eff.join(Eff::State), Ty::Nat))
@@ -112,7 +112,7 @@ pub fn typecheck(gamma: &mut Vec<Ty>, expr: &Expr) -> Option<(Eff, Ty)> {
                 None
             }
         }
-        Expr::ArenaStore(idx, val) => {
+        Expr::ArenaStore(idx, val) | Expr::ArenaStore8(idx, val) => {
             let (eff1, ti) = typecheck(gamma, idx)?;
             let (eff2, tv) = typecheck(gamma, val)?;
             if ti == Ty::Nat && tv == Ty::Nat {

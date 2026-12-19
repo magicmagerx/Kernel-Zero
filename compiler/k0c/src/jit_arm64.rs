@@ -98,6 +98,11 @@ impl Arm64Asm {
         self.emit(0x9240_4C00 | ((rn as u32) << 5) | (rd as u32));
     }
 
+    fn emit_and_arena_bytes(&mut self, rd: u8, rn: u8) {
+        // AND Xd, Xn, #0x7FFFFF (N=1, immr=0, imms=22)
+        self.emit(0x9240_5800 | ((rn as u32) << 5) | (rd as u32));
+    }
+
     fn emit_orr_reg(&mut self, rd: u8, rn: u8, rm: u8) {
         self.emit(0xAA00_0000 | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
@@ -150,6 +155,16 @@ impl Arm64Asm {
 
     fn emit_str_idx8(&mut self, rt: u8, rn: u8, rm: u8) {
         self.emit(0xF820_7800 | ((rm as u32) << 16) | ((rn as u32) << 5) | (rt as u32));
+    }
+
+    fn emit_ldrb_idx(&mut self, rt: u8, rn: u8, rm: u8) {
+        // LDRB Wt, [Xn, Xm]
+        self.emit(0x3860_6800 | ((rm as u32) << 16) | ((rn as u32) << 5) | (rt as u32));
+    }
+
+    fn emit_strb_idx(&mut self, rt: u8, rn: u8, rm: u8) {
+        // STRB Wt, [Xn, Xm]
+        self.emit(0x3820_6800 | ((rm as u32) << 16) | ((rn as u32) << 5) | (rt as u32));
     }
 
     fn emit_cbz_placeholder(&mut self, rt: u8) -> usize {
@@ -348,6 +363,24 @@ impl Arm64Asm {
                 self.emit_and_arena(1, 1);
                 self.emit_ldr_uoff(14, 20, 4); // x14 = vtable.arena ([x20, #32])
                 self.emit_str_idx8(0, 14, 1);
+                Ok(())
+            }
+            Expr::ArenaLoad8(idx) => {
+                self.compile_expr(idx, spill_idx)?;
+                self.emit_and_arena_bytes(1, 0);
+                self.emit_ldr_uoff(14, 20, 4);
+                self.emit_ldrb_idx(0, 14, 1);
+                Ok(())
+            }
+            Expr::ArenaStore8(idx, val) => {
+                self.compile_expr(idx, spill_idx)?;
+                self.emit_str_uoff(0, 31, spill_idx);
+                self.compile_expr(val, spill_idx + 1)?;
+                self.emit_and_255(0, 0);
+                self.emit_ldr_uoff(1, 31, spill_idx);
+                self.emit_and_arena_bytes(1, 1);
+                self.emit_ldr_uoff(14, 20, 4);
+                self.emit_strb_idx(0, 14, 1);
                 Ok(())
             }
             Expr::ArenaDot(n, wb, xb) => {

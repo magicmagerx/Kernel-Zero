@@ -705,6 +705,29 @@ impl NativeHostRt {
                     Self::encode_resp(STATUS_OK, n_samples as u64, 0)
                 }
             }
+            18 => {
+                // CLI Args Read (buf_idx:16 | max_len:16)
+                let buf_idx = (req & 0xFFFF) as usize;
+                let max_len = ((req >> 16) & 0xFFFF) as usize;
+                let joined = std::env::args().collect::<Vec<_>>().join(" ");
+                let bytes = joined.as_bytes();
+                let n = self.write_arena_bytes(buf_idx, &bytes[..bytes.len().min(max_len)]);
+                Self::encode_resp(STATUS_OK, n as u64, 0)
+            }
+            19 => {
+                // Stdout Write (buf_idx:16 | len:16)
+                let buf_idx = (req & 0xFFFF) as usize;
+                let len = ((req >> 16) & 0xFFFF) as usize;
+                let data = self.read_arena_bytes(buf_idx, len);
+                let mut out = std::io::stdout();
+                match std::io::Write::write_all(&mut out, &data) {
+                    Ok(()) => {
+                        let _ = std::io::Write::flush(&mut out);
+                        Self::encode_resp(STATUS_OK, data.len() as u64, 0)
+                    }
+                    Err(_) => Self::encode_resp(STATUS_ERR_IO, 0, 0),
+                }
+            }
             _ => Self::encode_resp(255, 0, 0),
         }
     }
@@ -745,3 +768,28 @@ jit_callback!(pub fn native_recv(ctx: *mut u64, ch: u64) -> u64 {
         val
     }
 });
+
+
+#[cfg(test)]
+mod v35_io_tests {
+    use super::*;
+
+    #[test]
+    fn rpc_cli_args_and_stdout_work() {
+        let mut arena = vec![0u64; 1024];
+        let mut rt = NativeHostRt::new(0);
+        rt.arena_ptr = arena.as_mut_ptr();
+        // svc 18: read CLI args into arena word 4 (max 64 bytes)
+        let req_args = (18u64 << 48) | (64u64 << 16) | 4u64;
+        let resp_args = rt.handle_rpc(req_args);
+        assert_eq!(resp_args >> 56, STATUS_OK);
+        let n_args = resp_args & 0xFF_FFFF_FFFF;
+        assert!(n_args > 0, "expected non-empty process argv");
+
+        // svc 19: write 0 bytes to stdout (clean no-op check)
+        let req_out = (19u64 << 48) | (0u64 << 16) | 4u64;
+        let resp_out = rt.handle_rpc(req_out);
+        assert_eq!(resp_out >> 56, STATUS_OK);
+        assert_eq!(resp_out & 0xFF_FFFF_FFFF, 0);
+    }
+}

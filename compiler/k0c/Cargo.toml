@@ -1,6 +1,6 @@
 [package]
 name = "k0c"
-version = "3.4.1"
+version = "3.5.0"
 edition = "2021"
 
 [lib]

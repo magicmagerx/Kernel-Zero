@@ -324,6 +324,7 @@ pub(crate) fn has_io_or_loop(expr: &Expr) -> bool {
         | Expr::Mul(e1, e2)
         | Expr::Store(e1, e2)
         | Expr::ArenaStore(e1, e2)
+        | Expr::ArenaStore8(e1, e2)
         | Expr::Eq(e1, e2)
         | Expr::Band(e1, e2)
         | Expr::Bor(e1, e2)
@@ -334,7 +335,7 @@ pub(crate) fn has_io_or_loop(expr: &Expr) -> bool {
             has_io_or_loop(c) || has_io_or_loop(t) || has_io_or_loop(f)
         }
         Expr::App(f, a) => has_io_or_loop(f) || has_io_or_loop(a),
-        Expr::Load(idx) | Expr::ArenaLoad(idx) => has_io_or_loop(idx),
+        Expr::Load(idx) | Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) => has_io_or_loop(idx),
         Expr::Lam(_, _, body) => has_io_or_loop(body),
     }
 }
@@ -350,6 +351,7 @@ pub(crate) fn max_spill_depth(expr: &Expr) -> usize {
         | Expr::Mul(e1, e2)
         | Expr::Store(e1, e2)
         | Expr::ArenaStore(e1, e2)
+        | Expr::ArenaStore8(e1, e2)
         | Expr::Eq(e1, e2)
         | Expr::Band(e1, e2)
         | Expr::Bor(e1, e2)
@@ -357,7 +359,7 @@ pub(crate) fn max_spill_depth(expr: &Expr) -> usize {
         | Expr::Div(e1, e2)
         | Expr::Mod(e1, e2) => max_spill_depth(e1).max(1 + max_spill_depth(e2)),
         Expr::Ifz(c, t, f) => max_spill_depth(c).max(max_spill_depth(t)).max(max_spill_depth(f)),
-        Expr::Emit(_, e) | Expr::Load(e) | Expr::ArenaLoad(e) => max_spill_depth(e),
+        Expr::Emit(_, e) | Expr::Load(e) | Expr::ArenaLoad(e) | Expr::ArenaLoad8(e) => max_spill_depth(e),
         Expr::App(f, a) => match f.as_ref() {
             Expr::Lam(_, _, body) => max_spill_depth(a).max(1 + max_spill_depth(body)),
             _ => 0,
@@ -381,6 +383,8 @@ pub(crate) fn uses_frame(expr: &Expr) -> bool {
         | Expr::Store(_, _)
         | Expr::ArenaLoad(_)
         | Expr::ArenaStore(_, _)
+        | Expr::ArenaLoad8(_)
+        | Expr::ArenaStore8(_, _)
         | Expr::ArenaDot(_, _, _)
         | Expr::Loop(_, _, _)
         | Expr::WhileBounded(_, _, _) => true,
@@ -441,11 +445,12 @@ fn has_arena_dot(e: &Expr) -> bool {
         | Expr::Shr(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => has_arena_dot(a) || has_arena_dot(b),
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => has_arena_dot(a) || has_arena_dot(b),
         Expr::Ifz(c, t, f) | Expr::Loop(c, t, f) | Expr::WhileBounded(c, t, f) => {
             has_arena_dot(c) || has_arena_dot(t) || has_arena_dot(f)
         }
-        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::Lam(_, _, v) => {
+        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::Lam(_, _, v) => {
             has_arena_dot(v)
         }
         _ => false,
@@ -460,8 +465,8 @@ fn is_mem2reg_safe(e: &Expr) -> bool {
         }
         Expr::Load(idx) => matches!(idx.as_ref(), Expr::Lit(_)),
         Expr::Store(idx, val) => matches!(idx.as_ref(), Expr::Lit(_)) && is_mem2reg_safe(val),
-        Expr::ArenaLoad(idx) => is_mem2reg_safe(idx),
-        Expr::ArenaStore(idx, val) => is_mem2reg_safe(idx) && is_mem2reg_safe(val),
+        Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) => is_mem2reg_safe(idx),
+        Expr::ArenaStore(idx, val) | Expr::ArenaStore8(idx, val) => is_mem2reg_safe(idx) && is_mem2reg_safe(val),
         Expr::ArenaDot(a, b, c) | Expr::Ifz(a, b, c) => {
             is_mem2reg_safe(a) && is_mem2reg_safe(b) && is_mem2reg_safe(c)
         }
@@ -507,10 +512,11 @@ fn collect_mem_slots(e: &Expr, counts: &mut [(u64, u32, bool); 256]) {
                 counts[slot].2 = true;
             }
         }
-        Expr::ArenaLoad(idx) | Expr::Emit(_, idx) | Expr::Lam(_, _, idx) => {
+        Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) | Expr::Emit(_, idx) | Expr::Lam(_, _, idx) => {
             collect_mem_slots(idx, counts);
         }
         Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b)
         | Expr::Add(a, b)
         | Expr::Sub(a, b)
         | Expr::Mul(a, b)
@@ -1818,6 +1824,38 @@ impl X64Asm {
                 self.restore_live_mask(saved);
                 Ok(())
             }
+            Expr::ArenaLoad8(idx) => {
+                let clobber = 1 << REG_RAX;
+                let saved = self.save_live_mask((SCRATCH_POOL & !free_mask & clobber) & !(1 << dst));
+                self.compile_to_reg(idx, REG_RAX, free_mask | clobber, spill_idx)?;
+                self.buf.extend_from_slice(&[0x25, 0xFF, 0xFF, 0x7F, 0x00]); // and eax, 0x7FFFFF
+                if self.dag_bus.is_none() {
+                    self.buf.extend_from_slice(&[0x41, 0x0F, 0xB6, 0x44, 0x05, 0x00]); // movzx eax, byte [r13 + rax + 0]
+                } else {
+                    self.buf.extend_from_slice(&[0x4D, 0x8B, 0x5C, 0x24, 0x20]); // mov r11, [r12 + 32]
+                    self.buf.extend_from_slice(&[0x41, 0x0F, 0xB6, 0x04, 0x03]); // movzx eax, byte [r11 + rax]
+                }
+                self.emit_mov_rr(dst, REG_RAX);
+                self.restore_live_mask(saved);
+                Ok(())
+            }
+            Expr::ArenaStore8(idx, val) => {
+                let clobber = (1 << REG_RAX) | (1 << REG_RCX);
+                let saved = self.save_live_mask((SCRATCH_POOL & !free_mask & clobber) & !(1 << dst));
+                self.compile_to_reg(idx, REG_RCX, free_mask | clobber, spill_idx)?;
+                self.compile_to_reg(val, REG_RAX, (free_mask | clobber) & !(1 << REG_RCX), spill_idx)?;
+                self.buf.extend_from_slice(&[0x81, 0xE1, 0xFF, 0xFF, 0x7F, 0x00]); // and ecx, 0x7FFFFF
+                self.buf.extend_from_slice(&[0x25, 0xFF, 0x00, 0x00, 0x00]); // and eax, 0xFF
+                if self.dag_bus.is_none() {
+                    self.buf.extend_from_slice(&[0x41, 0x88, 0x44, 0x0D, 0x00]); // mov byte [r13 + rcx + 0], al
+                } else {
+                    self.buf.extend_from_slice(&[0x4D, 0x8B, 0x5C, 0x24, 0x20]); // mov r11, [r12 + 32]
+                    self.buf.extend_from_slice(&[0x41, 0x88, 0x04, 0x0B]); // mov byte [r11 + rcx], al
+                }
+                self.emit_mov_rr(dst, REG_RAX);
+                self.restore_live_mask(saved);
+                Ok(())
+            }
             Expr::ArenaDot(n, wb, xb) => {
                 let saved = self.save_live_mask((SCRATCH_POOL & !free_mask) & !(1 << dst));
                 self.compile_to_reg(n, REG_RAX, SCRATCH_POOL, spill_idx)?;
@@ -2176,12 +2214,13 @@ fn ast_node_count(e: &Expr) -> usize {
         | Expr::Shr(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => 1 + ast_node_count(a) + ast_node_count(b),
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => 1 + ast_node_count(a) + ast_node_count(b),
         Expr::Ifz(a, b, c)
         | Expr::Loop(a, b, c)
         | Expr::WhileBounded(a, b, c)
         | Expr::ArenaDot(a, b, c) => 1 + ast_node_count(a) + ast_node_count(b) + ast_node_count(c),
-        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::Lam(_, _, v) => {
+        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::Lam(_, _, v) => {
             1 + ast_node_count(v)
         }
     }
@@ -2202,14 +2241,15 @@ fn has_dynamic_div_mod(e: &Expr) -> bool {
         | Expr::Shr(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => has_dynamic_div_mod(a) || has_dynamic_div_mod(b),
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => has_dynamic_div_mod(a) || has_dynamic_div_mod(b),
         Expr::Ifz(a, b, c)
         | Expr::Loop(a, b, c)
         | Expr::WhileBounded(a, b, c)
         | Expr::ArenaDot(a, b, c) => {
             has_dynamic_div_mod(a) || has_dynamic_div_mod(b) || has_dynamic_div_mod(c)
         }
-        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::Lam(_, _, v) => {
+        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::Lam(_, _, v) => {
             has_dynamic_div_mod(v)
         }
         _ => false,
@@ -2392,11 +2432,12 @@ fn has_io_jit(e: &Expr) -> bool {
         | Expr::Shr(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => has_io_jit(a) || has_io_jit(b),
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => has_io_jit(a) || has_io_jit(b),
         Expr::Ifz(c, t, f) | Expr::Loop(c, t, f) | Expr::WhileBounded(c, t, f) | Expr::ArenaDot(c, t, f) => {
             has_io_jit(c) || has_io_jit(t) || has_io_jit(f)
         }
-        Expr::Load(v) | Expr::ArenaLoad(v) | Expr::Lam(_, _, v) => has_io_jit(v),
+        Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::Lam(_, _, v) => has_io_jit(v),
         _ => false,
     }
 }
@@ -2418,11 +2459,12 @@ fn has_loop_jit(e: &Expr) -> bool {
         | Expr::Shr(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => has_loop_jit(a) || has_loop_jit(b),
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => has_loop_jit(a) || has_loop_jit(b),
         Expr::Ifz(c, t, f) | Expr::ArenaDot(c, t, f) => {
             has_loop_jit(c) || has_loop_jit(t) || has_loop_jit(f)
         }
-        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::Lam(_, _, v) => {
+        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::Lam(_, _, v) => {
             has_loop_jit(v)
         }
         _ => false,
@@ -2445,18 +2487,19 @@ fn uses_mem_jit(e: &Expr) -> bool {
         | Expr::Bor(a, b)
         | Expr::Shr(a, b)
         | Expr::App(a, b)
-        | Expr::ArenaStore(a, b) => uses_mem_jit(a) || uses_mem_jit(b),
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => uses_mem_jit(a) || uses_mem_jit(b),
         Expr::Ifz(c, t, f) | Expr::Loop(c, t, f) | Expr::WhileBounded(c, t, f) | Expr::ArenaDot(c, t, f) => {
             uses_mem_jit(c) || uses_mem_jit(t) || uses_mem_jit(f)
         }
-        Expr::Emit(_, v) | Expr::ArenaLoad(v) | Expr::Lam(_, _, v) => uses_mem_jit(v),
+        Expr::Emit(_, v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::Lam(_, _, v) => uses_mem_jit(v),
         _ => false,
     }
 }
 
 fn uses_arena_jit(e: &Expr) -> bool {
     match e {
-        Expr::ArenaLoad(_) | Expr::ArenaStore(_, _) | Expr::ArenaDot(_, _, _) => true,
+        Expr::ArenaLoad(_) | Expr::ArenaStore(_, _) | Expr::ArenaLoad8(_) | Expr::ArenaStore8(_, _) | Expr::ArenaDot(_, _, _) => true,
         Expr::Add(a, b)
         | Expr::Sub(a, b)
         | Expr::Mul(a, b)
@@ -2493,11 +2536,12 @@ fn uses_var_jit(e: &Expr) -> bool {
         | Expr::Shr(a, b)
         | Expr::App(a, b)
         | Expr::Store(a, b)
-        | Expr::ArenaStore(a, b) => uses_var_jit(a) || uses_var_jit(b),
+        | Expr::ArenaStore(a, b)
+        | Expr::ArenaStore8(a, b) => uses_var_jit(a) || uses_var_jit(b),
         Expr::Ifz(c, t, f) | Expr::Loop(c, t, f) | Expr::WhileBounded(c, t, f) | Expr::ArenaDot(c, t, f) => {
             uses_var_jit(c) || uses_var_jit(t) || uses_var_jit(f)
         }
-        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::Lam(_, _, v) => {
+        Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::Lam(_, _, v) => {
             uses_var_jit(v)
         }
         _ => false,

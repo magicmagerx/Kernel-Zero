@@ -75,6 +75,8 @@ pub enum Expr {
     Mod(Box<Expr>, Box<Expr>),
     ArenaLoad(Box<Expr>),
     ArenaStore(Box<Expr>, Box<Expr>),
+    ArenaLoad8(Box<Expr>),
+    ArenaStore8(Box<Expr>, Box<Expr>),
     ArenaDot(Box<Expr>, Box<Expr>, Box<Expr>),
     WhileBounded(Box<Expr>, Box<Expr>, Box<Expr>),
 }
@@ -105,6 +107,8 @@ impl Expr {
             Expr::Mod(a, b) => format!(": {} {}", a.to_compact(), b.to_compact()),
             Expr::ArenaLoad(idx) => format!("{{ {}", idx.to_compact()),
             Expr::ArenaStore(idx, v) => format!("}} {} {}", idx.to_compact(), v.to_compact()),
+            Expr::ArenaLoad8(idx) => format!("B {}", idx.to_compact()),
+            Expr::ArenaStore8(idx, v) => format!("S {} {}", idx.to_compact(), v.to_compact()),
             Expr::ArenaDot(n, wb, xb) => {
                 format!("M {} {} {}", n.to_compact(), wb.to_compact(), xb.to_compact())
             }

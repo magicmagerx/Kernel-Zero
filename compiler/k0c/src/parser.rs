@@ -314,6 +314,15 @@ impl<'a> Parser<'a> {
                 let val = self.parse_expr()?;
                 Ok(Expr::ArenaStore(Box::new(idx), Box::new(val)))
             }
+            'B' => {
+                let idx = self.parse_expr()?;
+                Ok(Expr::ArenaLoad8(Box::new(idx)))
+            }
+            'S' => {
+                let idx = self.parse_expr()?;
+                let val = self.parse_expr()?;
+                Ok(Expr::ArenaStore8(Box::new(idx), Box::new(val)))
+            }
             'M' => {
                 let n = self.parse_expr()?;
                 let wb = self.parse_expr()?;

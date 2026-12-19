@@ -1,0 +1,45 @@
+// Kern0 v3.5.0 Self-Hosting Primitives Demo
+// Demonstrates: const, struct, expression-based buf, hygienic local fn,
+// native byte-level arena access (load8 / store8), and OS stdout RPC (svc 19).
+
+const MSG_LEN = 12
+const BUF_WORDS = 4
+
+struct Header { magic, length, checksum }
+
+buf msg_buf[BUF_WORDS]
+buf hdr_buf[Header_SIZE]
+
+fn byte_off(word_base, idx) = + * word_base #8 idx
+fn rpc_stdout(word_base, len) = | | * #19 #281474976710656 * & len #65535 #65536 & word_base #65535
+
+// Write "Kern0 v3.5!\n" byte-by-byte into msg_buf using native store8
+let _b0  = store8 byte_off(msg_buf, #0)  #75;   // 'K'
+let _b1  = store8 byte_off(msg_buf, #1)  #101;  // 'e'
+let _b2  = store8 byte_off(msg_buf, #2)  #114;  // 'r'
+let _b3  = store8 byte_off(msg_buf, #3)  #110;  // 'n'
+let _b4  = store8 byte_off(msg_buf, #4)  #48;   // '0'
+let _b5  = store8 byte_off(msg_buf, #5)  #32;   // ' '
+let _b6  = store8 byte_off(msg_buf, #6)  #118;  // 'v'
+let _b7  = store8 byte_off(msg_buf, #7)  #51;   // '3'
+let _b8  = store8 byte_off(msg_buf, #8)  #46;   // '.'
+let _b9  = store8 byte_off(msg_buf, #9)  #53;   // '5'
+let _b10 = store8 byte_off(msg_buf, #10) #33;   // '!'
+let _b11 = store8 byte_off(msg_buf, #11) #10;   // '\n'
+
+// Compute byte checksum over MSG_LEN bytes using native load8 (@0 = byte index 0..MSG_LEN)
+let _z = ] #0 #0;
+let _n = ^ MSG_LEN #0 let i = @0; let _a = ] #0 + [ #0 load8 byte_off(msg_buf, i); + i #1;
+let acc = [ #0;
+
+// Store structured header fields in hdr_buf using struct offsets
+let _h0 = } + hdr_buf Header_magic #19248;
+let _h1 = } + hdr_buf Header_length MSG_LEN;
+let _h2 = } + hdr_buf Header_checksum acc;
+
+// Emit message to stdout via OS RPC 19 (works in `k0 run` and standalone `k0 emit-exe`)
+let _tx = !10 rpc_stdout(msg_buf, MSG_LEN);
+let written = & ~11 #65535;
+
+// Return checksum + written bytes (expected: 791 + 12 = 803)
++ { + hdr_buf Header_checksum written

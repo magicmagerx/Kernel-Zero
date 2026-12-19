@@ -49,6 +49,7 @@ pub enum CmpKind {
 pub enum MemSpace {
     Mem,
     Arena,
+    ArenaByte,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -205,8 +206,8 @@ impl SsaBuilder {
             SsaInst::LoadMem { addr, .. } | SsaInst::StoreMem { addr, .. } => match addr {
                 MemAddr::Const { space: MemSpace::Mem, .. }
                 | MemAddr::Indexed { space: MemSpace::Mem, .. } => self.func.uses_mem = true,
-                MemAddr::Const { space: MemSpace::Arena, .. }
-                | MemAddr::Indexed { space: MemSpace::Arena, .. } => self.func.uses_arena = true,
+                MemAddr::Const { space: MemSpace::Arena | MemSpace::ArenaByte, .. }
+                | MemAddr::Indexed { space: MemSpace::Arena | MemSpace::ArenaByte, .. } => self.func.uses_arena = true,
             },
             SsaInst::Call { .. } => self.func.has_calls = true,
             SsaInst::MemDot { .. } => self.func.uses_mem = true,
@@ -596,6 +597,70 @@ impl SsaBuilder {
                 });
                 Ok(v)
             }
+            Expr::ArenaLoad8(idx) => {
+                if let Expr::Lit(k) = idx.as_ref() {
+                    let slot = (*k & 0x7F_FFFF) as u32;
+                    let dst = self.func.fresh_vreg();
+                    self.emit(SsaInst::LoadMem {
+                        dst,
+                        addr: MemAddr::Const {
+                            space: MemSpace::ArenaByte,
+                            slot,
+                        },
+                    });
+                    return Ok(dst);
+                }
+                let iv = self.lower_expr(idx)?;
+                let dst = self.func.fresh_vreg();
+                self.emit(SsaInst::LoadMem {
+                    dst,
+                    addr: MemAddr::Indexed {
+                        space: MemSpace::ArenaByte,
+                        idx: iv,
+                    },
+                });
+                Ok(dst)
+            }
+            Expr::ArenaStore8(idx, val) => {
+                if let Expr::Lit(k) = idx.as_ref() {
+                    let slot = (*k & 0x7F_FFFF) as u32;
+                    let v = self.lower_expr(val)?;
+                    self.emit(SsaInst::StoreMem {
+                        addr: MemAddr::Const {
+                            space: MemSpace::ArenaByte,
+                            slot,
+                        },
+                        val: v,
+                    });
+                    let ret = self.func.fresh_vreg();
+                    self.emit(SsaInst::BinOp {
+                        dst: ret,
+                        op: BinOpKind::Band,
+                        lhs: v,
+                        rhs: Operand::Imm32(0xFF),
+                        width: Width::W32,
+                    });
+                    return Ok(ret);
+                }
+                let iv = self.lower_expr(idx)?;
+                let v = self.lower_expr(val)?;
+                self.emit(SsaInst::StoreMem {
+                    addr: MemAddr::Indexed {
+                        space: MemSpace::ArenaByte,
+                        idx: iv,
+                    },
+                    val: v,
+                });
+                let ret = self.func.fresh_vreg();
+                self.emit(SsaInst::BinOp {
+                    dst: ret,
+                    op: BinOpKind::Band,
+                    lhs: v,
+                    rhs: Operand::Imm32(0xFF),
+                    width: Width::W32,
+                });
+                Ok(ret)
+            }
             Expr::ArenaDot(n, wb, xb) => {
                 let nv = self.lower_expr(n)?;
                 let wv = self.lower_expr(wb)?;
@@ -780,8 +845,8 @@ fn is_ssa_mem2reg_safe(e: &Expr) -> bool {
         }
         Expr::Load(idx) => matches!(idx.as_ref(), Expr::Lit(_)),
         Expr::Store(idx, val) => matches!(idx.as_ref(), Expr::Lit(_)) && is_ssa_mem2reg_safe(val),
-        Expr::ArenaLoad(idx) => is_ssa_mem2reg_safe(idx),
-        Expr::ArenaStore(idx, val) => is_ssa_mem2reg_safe(idx) && is_ssa_mem2reg_safe(val),
+        Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) => is_ssa_mem2reg_safe(idx),
+        Expr::ArenaStore(idx, val) | Expr::ArenaStore8(idx, val) => is_ssa_mem2reg_safe(idx) && is_ssa_mem2reg_safe(val),
         Expr::ArenaDot(a, b, c) | Expr::Ifz(a, b, c) => {
             is_ssa_mem2reg_safe(a) && is_ssa_mem2reg_safe(b) && is_ssa_mem2reg_safe(c)
         }
@@ -814,8 +879,9 @@ fn collect_const_mem_slots(e: &Expr) -> Vec<(u32, bool)> {
                     map.insert((*k & 255) as u32, true);
                 }
             }
-            Expr::ArenaLoad(idx) | Expr::Emit(_, idx) | Expr::Lam(_, _, idx) => go(idx, map),
+            Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) | Expr::Emit(_, idx) | Expr::Lam(_, _, idx) => go(idx, map),
             Expr::ArenaStore(a, b)
+            | Expr::ArenaStore8(a, b)
             | Expr::Add(a, b)
             | Expr::Sub(a, b)
             | Expr::Mul(a, b)

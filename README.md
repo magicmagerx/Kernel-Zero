@@ -1,4 +1,4 @@
-# Kern0 (`K0 v3.4.1`) — AI-to-AI Bare-Metal Programming Language
+# Kern0 (`K0 v3.5.0`) — AI-to-AI Bare-Metal Programming Language
 
 **Kern0 (`K0`)** is a formally verified, token-dense, bare-metal programming language designed for AI agents—with `.k0` source files, `.k0b` binary programs, `@kernel_name` standard library packs (`45` `.k0lib` packs / `281` verified kernels with 1-token short aliases), a **zero-cost compile-time `buf` arena allocator** & **selective/shorthand `use` imports**, a **native stdio MCP server (`k0 mcp`)** & **`K0001`–`K0008` auto-fix diagnostics**, a **Flat 3-Address SSA x86-64 JIT** (`Mem2Reg` + GVN + DCE + range-verified 32-bit operand narrowing + Poletto & Sarkar Linear-Scan `RegAlloc` across 11–14 GPRs + 3-operand `LEA` fusion + `cmovcc` + 3-tier `Div`/`Mod` + AVX2 SIMD, with `--backend=tree` A/B fallback), an **ARM64 (`aarch64`) JIT + cross-verifier**, an **8 MB bounds-safe Linear Arena** (`1M × u64`), a **64B-aligned persistent lock-free multi-core worker pool (`PAR_RUN`)**, **1280×720 HD `K0-UI`** (24-bit TrueColor, native `TRI` & `GRAD_H` rasterizers), **capability-gated host I/O** (`--allow-fs`, `--allow-net`, `--allow-clip`, `--allow-audio`), and standalone Windows x64 `.exe` emission.
 
@@ -11,10 +11,11 @@
 | [`compiler/k0c/`](compiler/k0c/) | Zero-dependency Rust compiler (`k0c`), standalone runtime (`k0`), `K0B` codec, `.k0lib` packager, `k0 mcp` stdio server, `K0001`–`K0008` diagnostics & atomic `k0 patch`, `LICM`/`CSE`/`SCEV` optimizer, Flat 3-Address SSA IR + GVN/DCE/32-bit narrowing + Linear-Scan `RegAlloc` x86-64 JIT, 64B-aligned worker pool, & ARM64 (`aarch64`) JIT |
 | [`formal/`](formal/) | Lean `4.37.0` / Lake `5.0.0` formalization (17 theorems, zero `sorry`) mechanizing formal IR semantics, rewrite rules, and the register-allocation non-interference model; this is not CompCert-style verified extraction of the Rust binary |
 | [`libs/`](libs/) | Content-addressed binary standard library (`45` `.k0lib` packs, `281` verified kernels) |
-| [`programs/`](programs/) | Ready-to-run demos: [`visual_studio_3d_v32.k0`](programs/visual_studio_3d_v32.k0) (`buf` + selective `use` + 1-token aliases), [`visual_studio_3d.k0`](programs/visual_studio_3d.k0) (HD TrueColor 3D + HUD), [`cyber_pong_3d_game.k0`](programs/cyber_pong_3d_game.k0) (3D game + audio), [`quant_risk.k0`](programs/quant_risk.k0) (CLI compute) |
+| [`programs/`](programs/) | Ready-to-run demos: [`visual_studio_3d_v32.k0`](programs/visual_studio_3d_v32.k0) (`buf` + selective `use` + 1-token aliases), [`visual_studio_3d.k0`](programs/visual_studio_3d.k0) (HD TrueColor 3D + HUD), [`cyber_pong_3d_game.k0`](programs/cyber_pong_3d_game.k0) (3D game + audio), [`quant_risk.k0`](programs/quant_risk.k0) (CLI compute), [`self_host_io_v35.k0`](programs/self_host_io_v35.k0) (v3.5.0 byte ops + `const`/`struct`/`fn` + OS stdout RPC) |
 | [`sdk/`](sdk/) | Zero-dependency Python SDK ([`sdk/k0.py`](sdk/k0.py)) & host RPC router ([`sdk/host_tools.py`](sdk/host_tools.py)) |
 | [`specs/k0_ai_manual.md`](specs/k0_ai_manual.md) | Concise language, `K0-UI`, MCP, and terminal CLI manual |
 | [`specs/k0_stdlib_index.md`](specs/k0_stdlib_index.md) | Concise index of all `45` stdlib packs, `281` kernel symbols, and 1-token aliases |
+| [`SKILL.md`](SKILL.md) | Compact, model-agnostic agent coding guide for `K0 v3.5.0` self-hosting primitives, RPC I/O, and CLI gates |
 
 ---
 

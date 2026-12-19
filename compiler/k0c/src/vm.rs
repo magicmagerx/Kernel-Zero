@@ -2,6 +2,7 @@ use crate::ast::{Event, Expr};
 
 pub const ARENA_LEN: usize = 1 << 20;
 pub const ARENA_MASK: usize = ARENA_LEN - 1;
+pub const ARENA_BYTE_MASK: usize = (ARENA_LEN * 8) - 1;
 
 #[derive(Debug, Clone)]
 pub enum Instr {
@@ -26,6 +27,8 @@ pub enum Instr {
     Mod,
     ArenaLoad,
     ArenaStore,
+    ArenaLoad8,
+    ArenaStore8,
     ArenaDot,
     WhileBounded(Vec<Instr>),
 }
@@ -66,6 +69,8 @@ impl PartialEq for Instr {
             (Instr::Mod, Instr::Mod) => true,
             (Instr::ArenaLoad, Instr::ArenaLoad) => true,
             (Instr::ArenaStore, Instr::ArenaStore) => true,
+            (Instr::ArenaLoad8, Instr::ArenaLoad8) => true,
+            (Instr::ArenaStore8, Instr::ArenaStore8) => true,
             (Instr::ArenaDot, Instr::ArenaDot) => true,
             (Instr::WhileBounded(b1), Instr::WhileBounded(b2)) => b1 == b2,
             _ => false,
@@ -177,6 +182,17 @@ pub fn compile(expr: &Expr) -> Vec<Instr> {
             let mut out = compile(i);
             out.extend(compile(v));
             out.push(Instr::ArenaStore);
+            out
+        }
+        Expr::ArenaLoad8(idx) => {
+            let mut out = compile(idx);
+            out.push(Instr::ArenaLoad8);
+            out
+        }
+        Expr::ArenaStore8(i, v) => {
+            let mut out = compile(i);
+            out.extend(compile(v));
+            out.push(Instr::ArenaStore8);
             out
         }
         Expr::ArenaDot(n, wb, xb) => {
@@ -470,6 +486,34 @@ fn vm_exec(
                 };
                 if idx < arena.len() {
                     arena[idx] = val;
+                }
+                stk.push(Val::Nat(val));
+                pc += 1;
+            }
+            Instr::ArenaLoad8 => {
+                let bidx = match stk.pop()? {
+                    Val::Nat(i) => (i as usize) & ARENA_BYTE_MASK,
+                    _ => return None,
+                };
+                let widx = bidx >> 3;
+                let sh = (bidx & 7) * 8;
+                let v = if widx < arena.len() { (arena[widx] >> sh) & 0xFF } else { 0 };
+                stk.push(Val::Nat(v));
+                pc += 1;
+            }
+            Instr::ArenaStore8 => {
+                let val = match stk.pop()? {
+                    Val::Nat(v) => v & 0xFF,
+                    _ => return None,
+                };
+                let bidx = match stk.pop()? {
+                    Val::Nat(i) => (i as usize) & ARENA_BYTE_MASK,
+                    _ => return None,
+                };
+                let widx = bidx >> 3;
+                let sh = (bidx & 7) * 8;
+                if widx < arena.len() {
+                    arena[widx] = (arena[widx] & !(0xFFu64 << sh)) | (val << sh);
                 }
                 stk.push(Val::Nat(val));
                 pc += 1;

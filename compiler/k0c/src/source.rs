@@ -148,11 +148,24 @@ fn build_init_strings_expr(stores: &[(usize, u64)]) -> String {
 
 fn eval_macro_arg(arg: &str, consts: &HashMap<String, u64>) -> Result<u64, String> {
     let t = arg.trim();
+    if let Some((lhs, rhs)) = t.split_once('+') {
+        return Ok(eval_macro_arg(lhs, consts)?.wrapping_add(eval_macro_arg(rhs, consts)?));
+    }
+    if let Some((lhs, rhs)) = t.split_once('-') {
+        return Ok(eval_macro_arg(lhs, consts)?.saturating_sub(eval_macro_arg(rhs, consts)?));
+    }
+    if let Some((lhs, rhs)) = t.split_once('*') {
+        return Ok(eval_macro_arg(lhs, consts)?.wrapping_mul(eval_macro_arg(rhs, consts)?));
+    }
     if let Some(rest) = t.strip_prefix('#') {
         return rest
             .trim()
             .parse::<u64>()
             .map_err(|e| format!("invalid integer literal '{t}': {e}"));
+    }
+    if let Some(hex) = t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        return u64::from_str_radix(hex.trim(), 16)
+            .map_err(|e| format!("invalid hex literal '{t}': {e}"));
     }
     if let Some(&v) = consts.get(t) {
         return Ok(v);
@@ -160,13 +173,142 @@ fn eval_macro_arg(arg: &str, consts: &HashMap<String, u64>) -> Result<u64, Strin
     if let Ok(v) = t.parse::<u64>() {
         return Ok(v);
     }
-    if let Some((lhs, rhs)) = t.split_once('+') {
-        return Ok(eval_macro_arg(lhs, consts)? + eval_macro_arg(rhs, consts)?);
-    }
-    if let Some((lhs, rhs)) = t.split_once('-') {
-        return Ok(eval_macro_arg(lhs, consts)? - eval_macro_arg(rhs, consts)?);
-    }
     Err(format!("unknown macro argument '{t}'"))
+}
+
+fn rename_ident_in_expr(src: &str, map: &HashMap<String, String>) -> String {
+    let mut out = String::with_capacity(src.len() + 32);
+    let bytes = src.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+            let prev_is_prefix = i > 0 && matches!(bytes[i - 1], b'\\' | b'@' | b'%' | b'#' | b'~' | b'!');
+            let mut end = i + 1;
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                end += 1;
+            }
+            let ident = &src[i..end];
+            if !prev_is_prefix {
+                if let Some(repl) = map.get(ident) {
+                    out.push_str(repl);
+                    i = end;
+                    continue;
+                }
+            }
+            out.push_str(ident);
+            i = end;
+            continue;
+        }
+        let ch = src[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn split_balanced_args(s: &str) -> Vec<String> {
+    let mut args = Vec::new();
+    let mut depth = 0usize;
+    let mut start = 0usize;
+    for (i, ch) in s.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                args.push(s[start..i].trim().to_string());
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    let tail = s[start..].trim();
+    if !tail.is_empty() {
+        args.push(tail.to_string());
+    }
+    args
+}
+
+fn expand_local_fns(
+    src: &str,
+    fns: &HashMap<String, (Vec<String>, String)>,
+) -> Result<String, String> {
+    if fns.is_empty() {
+        return Ok(src.to_string());
+    }
+    let mut cur = src.to_string();
+    let mut call_id = 0usize;
+    for _pass in 0..16 {
+        let mut changed = false;
+        let mut out = String::with_capacity(cur.len());
+        let bytes = cur.as_bytes();
+        let mut i = 0usize;
+        while i < bytes.len() {
+            if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' {
+                let prev_is_prefix = i > 0 && matches!(bytes[i - 1], b'\\' | b'@' | b'%' | b'#' | b'~' | b'!');
+                let mut end = i + 1;
+                while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'_') {
+                    end += 1;
+                }
+                let ident = &cur[i..end];
+                if !prev_is_prefix {
+                    if let Some((params, body)) = fns.get(ident) {
+                        let mut ws = end;
+                        while ws < bytes.len() && bytes[ws].is_ascii_whitespace() {
+                            ws += 1;
+                        }
+                        if ws < bytes.len() && bytes[ws] == b'(' {
+                            let mut depth = 1usize;
+                            let mut j = ws + 1;
+                            while j < bytes.len() && depth > 0 {
+                                if bytes[j] == b'(' {
+                                    depth += 1;
+                                } else if bytes[j] == b')' {
+                                    depth -= 1;
+                                }
+                                j += 1;
+                            }
+                            if depth != 0 {
+                                return Err(format!("unclosed call to local fn '{ident}('"));
+                            }
+                            let arg_str = &cur[ws + 1..j - 1];
+                            let args = split_balanced_args(arg_str);
+                            if args.len() != params.len() {
+                                return Err(format!(
+                                    "fn '{ident}' expects {} args, got {}",
+                                    params.len(),
+                                    args.len()
+                                ));
+                            }
+                            call_id += 1;
+                            let mut rename = HashMap::new();
+                            let mut expanded_call = String::new();
+                            for (p, a) in params.iter().zip(args.iter()) {
+                                let fresh = format!("__k0fn_{call_id}_{p}");
+                                expanded_call.push_str(&format!("let {fresh} = {a}; "));
+                                rename.insert(p.clone(), fresh);
+                            }
+                            expanded_call.push_str(&rename_ident_in_expr(body, &rename));
+                            out.push_str(&expanded_call);
+                            i = j;
+                            changed = true;
+                            continue;
+                        }
+                    }
+                }
+                out.push_str(ident);
+                i = end;
+                continue;
+            }
+            let ch = cur[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+        cur = out;
+        if !changed {
+            break;
+        }
+    }
+    Ok(cur)
 }
 
 fn expand_macros_and_consts(src: &str, consts: &HashMap<String, u64>) -> Result<String, String> {
@@ -410,6 +552,25 @@ impl<'a> SugarDesugarer<'a> {
             .next()
             .ok_or_else(|| "unexpected end of expression".to_string())?;
 
+        // Ergonomic `load8 <idx>` / `store8 <idx> <val>` aliases for `B` / `S`
+        if self.rest().starts_with("load8") {
+            let after = self.src.as_bytes().get(self.pos + 5).copied();
+            if after.is_some_and(|b| b.is_ascii_whitespace()) {
+                self.pos += 5;
+                let (a, e1) = self.desugar_expr()?;
+                return Ok((format!("B {a}"), Eff::State.join(e1)));
+            }
+        }
+        if self.rest().starts_with("store8") {
+            let after = self.src.as_bytes().get(self.pos + 6).copied();
+            if after.is_some_and(|b| b.is_ascii_whitespace()) {
+                self.pos += 6;
+                let (a, e1) = self.desugar_expr()?;
+                let (b, e2) = self.desugar_expr()?;
+                return Ok((format!("S {a} {b}"), Eff::State.join(e1).join(e2)));
+            }
+        }
+
         // Named variable reference from `let` scope
         if ch.is_ascii_alphabetic() || ch == '_' {
             let mut end = self.pos + ch.len_utf8();
@@ -489,17 +650,17 @@ impl<'a> SugarDesugarer<'a> {
                 };
                 Ok((format!("$ {f} {a}"), eff))
             }
-            '+' | '-' | '*' | '=' | '&' | '|' | '>' | '/' | ':' | ']' | '}' | 'A' => {
+            '+' | '-' | '*' | '=' | '&' | '|' | '>' | '/' | ':' | ']' | '}' | 'A' | 'S' => {
                 let (a, e1) = self.desugar_expr()?;
                 let (b, e2) = self.desugar_expr()?;
-                let base = if matches!(ch, ']' | '}' | 'A') {
+                let base = if matches!(ch, ']' | '}' | 'A' | 'S') {
                     Eff::State
                 } else {
                     Eff::Pure
                 };
                 Ok((format!("{ch} {a} {b}"), base.join(e1).join(e2)))
             }
-            '[' | '{' => {
+            '[' | '{' | 'B' => {
                 let (a, e1) = self.desugar_expr()?;
                 Ok((format!("{ch} {a}"), Eff::State.join(e1)))
             }
@@ -527,7 +688,12 @@ impl<'a> SugarDesugarer<'a> {
 }
 
 fn desugar_surface_sugar(src: &str, lib: &LibPack) -> Result<String, String> {
-    if !src.contains("let ") && !src.contains("let\t") && !src.contains("let\n") {
+    if !src.contains("let ")
+        && !src.contains("let\t")
+        && !src.contains("let\n")
+        && !src.contains("load8 ")
+        && !src.contains("store8 ")
+    {
         return Ok(src.to_string());
     }
     let mut d = SugarDesugarer {
@@ -626,6 +792,7 @@ pub fn load_k0_source_str(text: &str, base_dir: &Path, display_name: &str) -> Re
     let mut auto_bufs: Vec<(String, usize)> = Vec::new();
     let mut auto_strs: Vec<(String, Vec<u8>)> = Vec::new();
     let mut seen_bufs: HashSet<String> = HashSet::new();
+    let mut local_fns: HashMap<String, (Vec<String>, String)> = HashMap::new();
 
     for (lineno, raw_line) in text.lines().enumerate() {
         let line_no_comment = strip_line_comment(raw_line);
@@ -691,11 +858,67 @@ pub fn load_k0_source_str(text: &str, base_dir: &Path, display_name: &str) -> Re
             if !seen_bufs.insert(name.to_string()) {
                 return Err(format!("duplicate buf '{name}'"));
             }
-            let size = size_str
-                .trim()
-                .parse::<usize>()
-                .map_err(|e| format!("{display_name}:{}: invalid buf size: {e}", lineno + 1))?;
+            let size = eval_macro_arg(size_str.trim(), &consts)
+                .map_err(|e| format!("{display_name}:{}: invalid buf size: {e}", lineno + 1))?
+                as usize;
             auto_bufs.push((name.to_string(), size));
+        } else if let Some(rest) = trimmed.strip_prefix("const ") {
+            let no_semi = rest.trim().trim_end_matches(';').trim();
+            let (name_part, val_part) = no_semi
+                .split_once('=')
+                .ok_or_else(|| format!("{display_name}:{}: usage const <NAME> = <expr>", lineno + 1))?;
+            let name = name_part.trim();
+            if name.is_empty() {
+                return Err(format!("{display_name}:{}: empty const name", lineno + 1));
+            }
+            let val = eval_macro_arg(val_part.trim(), &consts)
+                .map_err(|e| format!("{display_name}:{}: invalid const value: {e}", lineno + 1))?;
+            consts.insert(name.to_string(), val);
+        } else if let Some(rest) = trimmed.strip_prefix("struct ") {
+            let no_semi = rest.trim().trim_end_matches(';').trim();
+            let (name_part, fields_part) = no_semi
+                .split_once('{')
+                .ok_or_else(|| format!("{display_name}:{}: usage struct <Name> {{ f0, f1, ... }}", lineno + 1))?;
+            let inner = fields_part
+                .strip_suffix('}')
+                .ok_or_else(|| format!("{display_name}:{}: missing '}}' in struct", lineno + 1))?;
+            let sname = name_part.trim();
+            if sname.is_empty() {
+                return Err(format!("{display_name}:{}: empty struct name", lineno + 1));
+            }
+            let mut count = 0u64;
+            for f in inner.split(',') {
+                let fname = f.trim();
+                if fname.is_empty() {
+                    continue;
+                }
+                consts.insert(format!("{sname}_{fname}"), count);
+                count += 1;
+            }
+            consts.insert(format!("{sname}_SIZE"), count);
+        } else if let Some(rest) = trimmed.strip_prefix("fn ") {
+            let no_semi = rest.trim().trim_end_matches(';').trim();
+            let (sig, body) = no_semi
+                .split_once('=')
+                .ok_or_else(|| format!("{display_name}:{}: usage fn <name>(p1, p2) = <expr>", lineno + 1))?;
+            let (fname_part, params_part) = sig
+                .trim()
+                .split_once('(')
+                .ok_or_else(|| format!("{display_name}:{}: missing '(' in fn signature", lineno + 1))?;
+            let params_inner = params_part
+                .trim()
+                .strip_suffix(')')
+                .ok_or_else(|| format!("{display_name}:{}: missing ')' in fn signature", lineno + 1))?;
+            let fname = fname_part.trim();
+            if fname.is_empty() {
+                return Err(format!("{display_name}:{}: empty fn name", lineno + 1));
+            }
+            let params: Vec<String> = params_inner
+                .split(',')
+                .map(|p| p.trim().to_string())
+                .filter(|p| !p.is_empty())
+                .collect();
+            local_fns.insert(fname.to_string(), (params, body.trim().to_string()));
         } else if let Some(rest) = trimmed.strip_prefix("@mem ") {
             let parts: Vec<&str> = rest.split_whitespace().collect();
             if parts.len() != 2 {
@@ -781,7 +1004,8 @@ pub fn load_k0_source_str(text: &str, base_dir: &Path, display_name: &str) -> Re
         return Err(format!("{display_name}: empty program body"));
     }
     aliases.insert("init_strings".to_string(), build_init_strings_expr(&str_stores));
-    let aliased = expand_named_aliases(&raw_body, &aliases)?;
+    let with_fns = expand_local_fns(&raw_body, &local_fns)?;
+    let aliased = expand_named_aliases(&with_fns, &aliases)?;
     let expanded = expand_macros_and_consts(&aliased, &consts)?;
 
     let mut gamma = Vec::new();
@@ -931,5 +1155,35 @@ pub fn load_any_program(path: &Path) -> Result<K0Program, String> {
         load_k0b_program(path)
     } else {
         load_k0_source(path)
+    }
+}
+
+
+#[cfg(test)]
+mod v35_tests {
+    use super::*;
+    use crate::vm::{compile, run, Val};
+
+    #[test]
+    fn transpile_const_struct_fn_buf_and_byte_ops() {
+        let code = r#"
+            const BASE_VAL = 0x10 + 4
+            const SLOTS = 2 * 2
+            struct Rec { a, b, c }
+            buf scratch[SLOTS]
+            buf rec[Rec_SIZE]
+            fn byte_at(w, off) = + * w #8 off
+            fn add2(x, y) = + x y
+            let _s0 = store8 byte_at(scratch, #0) #321;
+            let _s1 = store8 byte_at(scratch, #1) BASE_VAL;
+            let _w = } + rec Rec_b add2(load8 byte_at(scratch, #0), load8 byte_at(scratch, #1));
+            { + rec Rec_b
+        "#;
+        let prog = load_k0_source_str(code, Path::new("."), "v35_test.k0").expect("transpile should succeed");
+        let expr = prog.nodes.last().expect("expected root expr");
+        let bc = compile(expr);
+        let (val, _evs, _m0) = run(100_000, &bc, &|_| 0).expect("vm eval failed");
+        // (321 & 0xFF) + (0x10 + 4) = 65 + 20 = 85
+        assert_eq!(val, Val::Nat(85));
     }
 }
