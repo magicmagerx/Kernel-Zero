@@ -1,6 +1,6 @@
-# Kern0 (`K0 v3.5.0`) — AI-to-AI Bare-Metal Programming Language
+# Kern0 (`K0 v4.0.0`) — Self-Hosted AI-to-AI Bare-Metal Programming Language
 
-**Kern0 (`K0`)** is a formally verified, token-dense, bare-metal programming language designed for AI agents—with `.k0` source files, `.k0b` binary programs, `@kernel_name` standard library packs (`45` `.k0lib` packs / `281` verified kernels with 1-token short aliases), a **zero-cost compile-time `buf` arena allocator** & **selective/shorthand `use` imports**, a **native stdio MCP server (`k0 mcp`)** & **`K0001`–`K0008` auto-fix diagnostics**, a **Flat 3-Address SSA x86-64 JIT** (`Mem2Reg` + GVN + DCE + range-verified 32-bit operand narrowing + Poletto & Sarkar Linear-Scan `RegAlloc` across 11–14 GPRs + 3-operand `LEA` fusion + `cmovcc` + 3-tier `Div`/`Mod` + AVX2 SIMD, with `--backend=tree` A/B fallback), an **ARM64 (`aarch64`) JIT + cross-verifier**, an **8 MB bounds-safe Linear Arena** (`1M × u64`), a **64B-aligned persistent lock-free multi-core worker pool (`PAR_RUN`)**, **1280×720 HD `K0-UI`** (24-bit TrueColor, native `TRI` & `GRAD_H` rasterizers), **capability-gated host I/O** (`--allow-fs`, `--allow-net`, `--allow-clip`, `--allow-audio`), and standalone Windows x64 `.exe` emission.
+**Kern0 (`K0`)** is a formally verified, token-dense, **fixed-point self-hosted** (`stage2.exe == stage3.exe`, `414,720 B`, SHA-256 `CEF7EECFBC23C2228E9C1B35D261FD2F6BDCAA2934E1AE6F7BFC5B3686390C3E`) bare-metal programming language designed for AI agents—with `.k0` source files, `.k0b` binary programs, `@kernel_name` standard library packs (`45` `.k0lib` packs / `281` verified kernels with 1-token short aliases), a **pure-.k0 self-hosted Windows PE32+ compiler (`compiler/k0_self/k0c_self.k0`)** with 8-import `kernel32.dll` OS RPC runtime (`tool_id 10/11/18/19/20`), a **zero-cost compile-time `buf` arena allocator** & **selective/shorthand `use` imports**, a **native stdio MCP server (`k0 mcp`)** & **`K0001`–`K0008` auto-fix diagnostics**, a **Flat 3-Address SSA x86-64 JIT** (`Mem2Reg` + GVN + DCE + range-verified 32-bit operand narrowing + Poletto & Sarkar Linear-Scan `RegAlloc` across 11–14 GPRs + 3-operand `LEA` fusion + `cmovcc` + 3-tier `Div`/`Mod` + AVX2 SIMD, with `--backend=tree` A/B fallback), an **ARM64 (`aarch64`) JIT + cross-verifier**, an **8 MB bounds-safe Linear Arena** (`1M × u64`), a **64B-aligned persistent lock-free multi-core worker pool (`PAR_RUN`)**, **1280×720 HD `K0-UI`** (24-bit TrueColor, native `TRI` & `GRAD_H` rasterizers), **capability-gated host I/O** (`--allow-fs`, `--allow-net`, `--allow-clip`, `--allow-audio`), and standalone Windows x64 `.exe` emission.
 
 ---
 
@@ -15,7 +15,8 @@
 | [`sdk/`](sdk/) | Zero-dependency Python SDK ([`sdk/k0.py`](sdk/k0.py)) & host RPC router ([`sdk/host_tools.py`](sdk/host_tools.py)) |
 | [`specs/k0_ai_manual.md`](specs/k0_ai_manual.md) | Concise language, `K0-UI`, MCP, and terminal CLI manual |
 | [`specs/k0_stdlib_index.md`](specs/k0_stdlib_index.md) | Concise index of all `45` stdlib packs, `281` kernel symbols, and 1-token aliases |
-| [`SKILL.md`](SKILL.md) | Compact, model-agnostic agent coding guide for `K0 v3.5.0` self-hosting primitives, RPC I/O, and CLI gates |
+| [`compiler/k0_self/`](compiler/k0_self/) | Pure-`.k0` self-hosted Win64 PE32+ compiler (`k0c_self.k0`): iterative prefix parser (`let`/`@k`/`^`/`W`/`!`/`~`/byte ops), stack-machine x86-64 codegen, 8-import PE32+ packer with chunked `tool_id 10/20` writes & 256 KB `tool_id 11` reads |
+| [`SKILL.md`](SKILL.md) | Compact, model-agnostic agent coding guide for `K0 v4.0.0` self-hosting, RPC I/O, and CLI gates |
 
 ---
 

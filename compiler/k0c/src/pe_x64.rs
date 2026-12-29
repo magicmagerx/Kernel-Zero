@@ -263,6 +263,11 @@ pub fn build_pe32_plus_bytes(jit_code: &[u8], init_mem: &[(usize, u64)]) -> Vec<
     let je_10 = text.len();
     text.extend_from_slice(&0u32.to_le_bytes());
 
+    text.extend_from_slice(&[0x83, 0xF8, 20]); // cmp eax, 20 (file append)
+    text.extend_from_slice(&[0x0F, 0x84]); // je case_20
+    let je_20 = text.len();
+    text.extend_from_slice(&0u32.to_le_bytes());
+
     text.extend_from_slice(&[0x83, 0xF8, 11]); // cmp eax, 11
     text.extend_from_slice(&[0x0F, 0x84]); // je case_11
     let je_11 = text.len();
@@ -329,13 +334,21 @@ pub fn build_pe32_plus_bytes(jit_code: &[u8], init_mem: &[(usize, u64)]) -> Vec<
 
     // --- Case 10: File Write (path_idx = r14&0xFFFF, buf_idx = (r14>>16)&0xFFFF, len = (r14>>32)&0xFFFF) ---
     let case_10_off = text.len();
-    // CreateFileA(path_ptr, GENERIC_WRITE=0x40000000, 0, 0, CREATE_ALWAYS=2, FILE_ATTRIBUTE_NORMAL=0x80, 0)
+    text.extend_from_slice(&[0xBA, 0x00, 0x00, 0x00, 0x40]); // mov edx, 0x40000000 (GENERIC_WRITE)
+    text.extend_from_slice(&[0x48, 0xC7, 0x44, 0x24, 0x20, 2, 0, 0, 0]); // [rsp+32] = 2 (CREATE_ALWAYS)
+    text.push(0xEB); // jmp case_10_open
+    let jmp_case10_open = text.len();
+    text.push(0);
+    // --- Case 20: File Append (same payload as Case 10, FILE_APPEND_DATA=4, OPEN_ALWAYS=4) ---
+    let case_20_off = text.len();
+    text.extend_from_slice(&[0xBA, 0x04, 0x00, 0x00, 0x00]); // mov edx, 4 (FILE_APPEND_DATA)
+    text.extend_from_slice(&[0x48, 0xC7, 0x44, 0x24, 0x20, 4, 0, 0, 0]); // [rsp+32] = 4 (OPEN_ALWAYS)
+    let case_10_open_off = text.len();
+    // CreateFileA(path_ptr, edx, 0, 0, [rsp+32], FILE_ATTRIBUTE_NORMAL=0x80, 0)
     text.extend_from_slice(&[0x45, 0x0F, 0xB7, 0xD6]); // movzx r10d, r14w
     text.extend_from_slice(&[0x4B, 0x8D, 0x4C, 0xD5, 0x00]); // lea rcx, [r13 + r10*8]
-    text.extend_from_slice(&[0xBA, 0x00, 0x00, 0x00, 0x40]); // mov edx, 0x40000000
     text.extend_from_slice(&[0x45, 0x31, 0xC0]); // xor r8d, r8d
     text.extend_from_slice(&[0x45, 0x31, 0xC9]); // xor r9d, r9d
-    text.extend_from_slice(&[0x48, 0xC7, 0x44, 0x24, 0x20, 2, 0, 0, 0]); // [rsp+32] = 2 (CREATE_ALWAYS)
     text.extend_from_slice(&[0x48, 0xC7, 0x44, 0x24, 0x28, 0x80, 0, 0, 0]); // [rsp+40] = 0x80
     text.extend_from_slice(&[0x48, 0xC7, 0x44, 0x24, 0x30, 0, 0, 0, 0]); // [rsp+48] = 0
     emit_call_iat(&mut text, &mut iat_patches, IAT_CREATE_FILE_A);
@@ -396,6 +409,9 @@ pub fn build_pe32_plus_bytes(jit_code: &[u8], init_mem: &[(usize, u64)]) -> Vec<
     text.extend_from_slice(&[0x4D, 0x89, 0xF0]); // mov r8, r14
     text.extend_from_slice(&[0x49, 0xC1, 0xE8, 0x20]); // shr r8, 32
     text.extend_from_slice(&[0x45, 0x0F, 0xB7, 0xC0]); // movzx r8d, r8w
+    text.extend_from_slice(&[0x45, 0x85, 0xC0]); // test r8d, r8d
+    text.extend_from_slice(&[0x75, 0x06]); // jnz +6
+    text.extend_from_slice(&[0x41, 0xB8, 0x00, 0x00, 0x04, 0x00]); // mov r8d, 262144 (256 KB)
     text.extend_from_slice(&[0x4C, 0x8D, 0x4C, 0x24, 0x38]); // lea r9, [rsp + 56]
     text.extend_from_slice(&[0x48, 0xC7, 0x44, 0x24, 0x20, 0, 0, 0, 0]);
     emit_call_iat(&mut text, &mut iat_patches, IAT_READ_FILE);
@@ -437,6 +453,8 @@ pub fn build_pe32_plus_bytes(jit_code: &[u8], init_mem: &[(usize, u64)]) -> Vec<
     patch_rel32_text(&mut text, je_19, case_19_off);
     patch_rel32_text(&mut text, je_18, case_18_off);
     patch_rel32_text(&mut text, je_10, case_10_off);
+    patch_rel32_text(&mut text, je_20, case_20_off);
+    text[jmp_case10_open] = ((case_10_open_off as isize) - ((jmp_case10_open + 1) as isize)) as i8 as u8;
     patch_rel32_text(&mut text, je_11, case_11_off);
     patch_rel32_text(&mut text, jmp_done_unk, pe_emit_done);
     patch_rel32_text(&mut text, jz_19_err, pe_emit_done);

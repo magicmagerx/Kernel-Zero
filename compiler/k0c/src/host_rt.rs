@@ -525,6 +525,26 @@ impl NativeHostRt {
                     Err(_) => Self::encode_resp(STATUS_ERR_IO, 0, 0),
                 }
             }
+            20 => {
+                // File Append (path_idx:16 | buf_idx:16 | len:16)
+                if !self.caps.allow_fs {
+                    return Self::encode_resp(STATUS_ERR_PERMISSION_DENIED, 0, 0);
+                }
+                let path_idx = (req & 0xFFFF) as usize;
+                let buf_idx = ((req >> 16) & 0xFFFF) as usize;
+                let len = ((req >> 32) & 0xFFFF) as usize;
+                let path = self.read_arena_cstr(path_idx);
+                let data = self.read_arena_bytes(buf_idx, len);
+                let res = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&path)
+                    .and_then(|mut f| std::io::Write::write_all(&mut f, &data));
+                match res {
+                    Ok(()) => Self::encode_resp(STATUS_OK, data.len() as u64, 0),
+                    Err(_) => Self::encode_resp(STATUS_ERR_IO, 0, 0),
+                }
+            }
             11 => {
                 // File Read (path_idx:16 | buf_idx:16 | max_len:16)
                 if !self.caps.allow_fs {
@@ -532,7 +552,8 @@ impl NativeHostRt {
                 }
                 let path_idx = (req & 0xFFFF) as usize;
                 let buf_idx = ((req >> 16) & 0xFFFF) as usize;
-                let max_len = ((req >> 32) & 0xFFFF) as usize;
+                let raw_max = ((req >> 32) & 0xFFFF) as usize;
+                let max_len = if raw_max == 0 { 262_144 } else { raw_max };
                 let path = self.read_arena_cstr(path_idx);
                 match std::fs::read(&path) {
                     Ok(data) => {

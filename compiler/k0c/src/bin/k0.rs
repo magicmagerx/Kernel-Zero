@@ -314,6 +314,27 @@ fn run_main() {
                 _ => Err("usage: k0 emit-exe <file.k0> -o <out.exe>".to_string()),
             }
         }
+        Some("emit-core") => {
+            let file = args.get(2).ok_or_else(|| "usage: k0 emit-core <file.k0> -o <out.core.k0>".to_string());
+            let out = if args.get(3).map(|s| s.as_str()) == Some("-o") {
+                args.get(4).map(|s| s.as_str())
+            } else {
+                None
+            };
+            match (file, out) {
+                (Ok(f), Some(o)) => load_k0_source(Path::new(f)).and_then(|prog| {
+                    if prog.is_dag {
+                        return Err("emit-core expects a single-expression .k0 file".to_string());
+                    }
+                    let core = prog.nodes[0].to_compact().replace('λ', "\\");
+                    std::fs::write(o, core.as_bytes())
+                        .map_err(|e| format!("write '{o}': {e}"))?;
+                    println!("EMIT_CORE {f} -> {o} (bytes={})", core.len());
+                    Ok(())
+                }),
+                _ => Err("usage: k0 emit-core <file.k0> -o <out.core.k0>".to_string()),
+            }
+        }
         Some("disasm") => {
             let file = args.get(2).ok_or_else(|| "usage: k0 disasm <file.k0|.k0b> [--arch x64|arm64]".to_string());
             let arch = if args.get(3).map(|s| s.as_str()) == Some("--arch") {

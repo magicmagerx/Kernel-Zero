@@ -54,6 +54,12 @@ const OP_ASTORE  = 14
 const OP_ALOAD8  = 15
 const OP_ASTORE8 = 16
 const OP_IFZ     = 17
+const OP_LET     = 18
+const OP_VAR     = 19
+const OP_LOOP    = 20
+const OP_WHILE   = 21
+const OP_EMIT    = 22
+const OP_RECV    = 23
 
 // --- Arena Structs & Buffers ---
 struct AstNode { op, a, b, c }
@@ -62,12 +68,13 @@ struct StkItem { node, phase }
 buf cli_buf[128]
 buf in_path_buf[64]
 buf out_path_buf[64]
-buf src_buf[4096]
-buf jit_buf[4096]
-buf pe_buf[8192]
-buf ast_buf[8192]
-buf stk_buf[2048]
 buf msg_buf[8]
+buf io_chunk_buf[4096]
+buf src_buf[32768]
+buf pe_buf[131072]
+buf jit_buf[131072]
+buf ast_buf[327680]
+buf stk_buf[16384]
 
 // --- Hygienic Helpers ---
 fn b_addr(word_base, byte_idx) = + * word_base #8 byte_idx
@@ -75,6 +82,7 @@ fn rpc_cli(word_base, max_len) = | | * #18 #281474976710656 * & max_len #65535 #
 fn rpc_stdout(word_base, len) = | | * #19 #281474976710656 * & len #65535 #65536 & word_base #65535
 fn rpc_fread(path_w, buf_w, max_len) = | | | * #11 #281474976710656 * & max_len #65535 #4294967296 * & buf_w #65535 #65536 & path_w #65535
 fn rpc_fwrite(path_w, buf_w, len) = | | | * #10 #281474976710656 * & len #65535 #4294967296 * & buf_w #65535 #65536 & path_w #65535
+fn rpc_fappend(path_w, buf_w, len) = | | | * #20 #281474976710656 * & len #65535 #4294967296 * & buf_w #65535 #65536 & path_w #65535
 
 fn ast_at(id, field) = + ast_buf + * id AstNode_SIZE field
 fn stk_at(sp, field) = + stk_buf + * sp StkItem_SIZE field
@@ -106,6 +114,8 @@ fn pe3(b0, b1, b2) = let _0 = pe2(b0, b1); pe1(b2)
 fn pe4(b0, b1, b2, b3) = let _0 = pe2(b0, b1); pe2(b2, b3)
 
 fn pe_u32(v) = let p = [ M_PE_LEN; let _w = emit_u32_at(pe_buf, p, v); ] M_PE_LEN + p #4
+
+fn pe_u64(v) = let p = [ M_PE_LEN; let _w = emit_u64_at(pe_buf, p, v); ] M_PE_LEN + p #8
 
 // =========================================================================
 // STAGE 1: Parse CLI Args (last 2 space-separated tokens: <in.k0> <out.exe>)
@@ -180,8 +190,8 @@ let _z1 = store8 b_addr(in_path_buf, len1) #0;
 // =========================================================================
 // STAGE 2: Read <in.k0> Source File into src_buf via OS RPC 11
 // =========================================================================
-let _tx_rd = !10 rpc_fread(in_path_buf, src_buf, #32000);
-let src_len = & ~11 #65535;
+let _tx_rd = !10 rpc_fread(in_path_buf, src_buf, #0);
+let src_len = & ~11 #4294967295;
 let _s_sl = ] M_SRC_LEN src_len;
 let _s_sp = ] M_SRC_POS #0;
 let _s_ac = ] M_AST_CNT #0;
@@ -196,7 +206,7 @@ let _p0 = } stk_at(#0, StkItem_node) #0;
 let _p1 = } stk_at(#0, StkItem_phase) #0;
 let _p2 = ] M_STK_SP #1;
 
-let _parse_loop = W #16384 | #9223372036854775808 #0
+let _parse_loop = W #131072 | #9223372036854775808 #0
   let sp = [ M_STK_SP;
   ? sp #0
     // Pop (parent_id, slot)
@@ -243,65 +253,150 @@ let _parse_loop = W #16384 | #9223372036854775808 #0
         } ast_at(parent_id, AstNode_a) id;
 
     // Dispatch token
+    // ASCII: '#'=35, '$'=36, '@'=64, '!'=33, '~'=126, 'a'=97, 'b'=98, 'c'=99, 'd'=100, '^'=94, 'W'=87
     let _tok = ? = ch #35
-      // Not `#`: check operators
-      let op =
-        ? = ch #43
-          ? = ch #45
-            ? = ch #42
-              ? = ch #47
-                ? = ch #58
-                  ? = ch #38
-                    ? = ch #124
-                      ? = ch #62
-                        ? = ch #61
-                          ? = ch #91
-                            ? = ch #93
-                              ? = ch #123
-                                ? = ch #125
-                                  ? = ch #66
-                                    ? = ch #83
-                                      ? = ch #63 #0 OP_IFZ
-                                      OP_ASTORE8
-                                    OP_ALOAD8
-                                  OP_ASTORE
-                                OP_ALOAD
-                              OP_STORE
-                            OP_LOAD
-                          OP_EQ
-                        OP_SHR
-                      OP_BOR
-                    OP_BAND
-                  OP_MOD
-                OP_DIV
-              OP_MUL
-            OP_SUB
-          OP_ADD;
-      let _setop = } ast_at(id, AstNode_op) op;
-      // Arity: 1 for LOAD/ALOAD/ALOAD8, 3 for IFZ, 2 for all other ops
-      let is_unary = | | = op OP_LOAD = op OP_ALOAD = op OP_ALOAD8;
-      let is_tern = = op OP_IFZ;
-      let sp_now = [ M_STK_SP;
-      ? is_unary
-        ? is_tern
-          // Binary: push b (slot 2) then a (slot 1) so a is parsed first
-          let _u0 = } stk_at(sp_now, StkItem_node) id;
-          let _u1 = } stk_at(sp_now, StkItem_phase) #2;
-          let _u2 = } stk_at(+ sp_now #1, StkItem_node) id;
-          let _u3 = } stk_at(+ sp_now #1, StkItem_phase) #1;
-          ] M_STK_SP + sp_now #2
-          // Ternary (? c t f): push f (3), t (2), c (1)
-          let _t0 = } stk_at(sp_now, StkItem_node) id;
-          let _t1 = } stk_at(sp_now, StkItem_phase) #3;
-          let _t2 = } stk_at(+ sp_now #1, StkItem_node) id;
-          let _t3 = } stk_at(+ sp_now #1, StkItem_phase) #2;
-          let _t4 = } stk_at(+ sp_now #2, StkItem_node) id;
-          let _t5 = } stk_at(+ sp_now #2, StkItem_phase) #1;
-          ] M_STK_SP + sp_now #3
-        // Unary: push a (slot 1)
-        let _y0 = } stk_at(sp_now, StkItem_node) id;
-        let _y1 = } stk_at(sp_now, StkItem_phase) #1;
-        ] M_STK_SP + sp_now #1
+      ? = ch #64
+        ? = ch #97
+          ? = ch #98
+            ? = ch #99
+              ? = ch #100
+                ? = ch #36
+                  ? = ch #33
+                    ? = ch #126
+                      // Operators (incl. '^'=94 OP_LOOP, 'W'=87 OP_WHILE)
+                  let op =
+                    ? = ch #43
+                      ? = ch #45
+                        ? = ch #42
+                          ? = ch #47
+                            ? = ch #58
+                              ? = ch #38
+                                ? = ch #124
+                                  ? = ch #62
+                                    ? = ch #61
+                                      ? = ch #91
+                                        ? = ch #93
+                                          ? = ch #123
+                                            ? = ch #125
+                                              ? = ch #66
+                                                ? = ch #83
+                                                  ? = ch #63
+                                                    ? = ch #94
+                                                      ? = ch #87 #0 OP_WHILE
+                                                      OP_LOOP
+                                                    OP_IFZ
+                                                  OP_ASTORE8
+                                                OP_ALOAD8
+                                              OP_ASTORE
+                                            OP_ALOAD
+                                          OP_STORE
+                                        OP_LOAD
+                                      OP_EQ
+                                    OP_SHR
+                                  OP_BOR
+                                OP_BAND
+                              OP_MOD
+                            OP_DIV
+                          OP_MUL
+                        OP_SUB
+                      OP_ADD;
+                  let _setop = } ast_at(id, AstNode_op) op;
+                  // Arity: 1 for LOAD/ALOAD/ALOAD8, 3 for IFZ/LOOP/WHILE, 2 for all other ops
+                  let is_unary = | | = op OP_LOAD = op OP_ALOAD = op OP_ALOAD8;
+                  let is_tern = | | = op OP_IFZ = op OP_LOOP = op OP_WHILE;
+                  let sp_now = [ M_STK_SP;
+                  ? is_unary
+                    ? is_tern
+                      // Binary: push b (slot 2) then a (slot 1) so a is parsed first
+                      let _u0 = } stk_at(sp_now, StkItem_node) id;
+                      let _u1 = } stk_at(sp_now, StkItem_phase) #2;
+                      let _u2 = } stk_at(+ sp_now #1, StkItem_node) id;
+                      let _u3 = } stk_at(+ sp_now #1, StkItem_phase) #1;
+                      ] M_STK_SP + sp_now #2
+                      // Ternary (? c t f / ^ n init body / W n init body): push c (3), b (2), a (1)
+                      let _t0 = } stk_at(sp_now, StkItem_node) id;
+                      let _t1 = } stk_at(sp_now, StkItem_phase) #3;
+                      let _t2 = } stk_at(+ sp_now #1, StkItem_node) id;
+                      let _t3 = } stk_at(+ sp_now #1, StkItem_phase) #2;
+                      let _t4 = } stk_at(+ sp_now #2, StkItem_node) id;
+                      let _t5 = } stk_at(+ sp_now #2, StkItem_phase) #1;
+                      ] M_STK_SP + sp_now #3
+                    // Unary: push a (slot 1)
+                    let _y0 = } stk_at(sp_now, StkItem_node) id;
+                    let _y1 = } stk_at(sp_now, StkItem_phase) #1;
+                    ] M_STK_SP + sp_now #1
+                    // `~<u64>` -> OP_RECV ch
+                    let _sr = } ast_at(id, AstNode_op) OP_RECV;
+                    let _zr = ] M_TMP0 #0;
+                    let _rnum = W #32 | #9223372036854775808 #0
+                      let np = [ M_SRC_POS;
+                      ? - [ M_SRC_LEN np #0
+                        let dc = load8 b_addr(src_buf, np);
+                        let is_d = * - #58 dc - dc #47;
+                        ? is_d #0
+                          let _acc = ] M_TMP0 + * [ M_TMP0 #10 - dc #48;
+                          let _inc = ] M_SRC_POS + np #1;
+                          #9223372036854775808;
+                    } ast_at(id, AstNode_a) [ M_TMP0
+                  // `!<u64> <payload>` -> OP_EMIT ch, payload in AstNode_b
+                  let _se = } ast_at(id, AstNode_op) OP_EMIT;
+                  let _ze = ] M_TMP0 #0;
+                  let _enum = W #32 | #9223372036854775808 #0
+                    let np = [ M_SRC_POS;
+                    ? - [ M_SRC_LEN np #0
+                      let dc = load8 b_addr(src_buf, np);
+                      let is_d = * - #58 dc - dc #47;
+                      ? is_d #0
+                        let _acc = ] M_TMP0 + * [ M_TMP0 #10 - dc #48;
+                        let _inc = ] M_SRC_POS + np #1;
+                        #9223372036854775808;
+                  let _sea = } ast_at(id, AstNode_a) [ M_TMP0;
+                  let sp_now = [ M_STK_SP;
+                  let _em0 = } stk_at(sp_now, StkItem_node) id;
+                  let _em1 = } stk_at(sp_now, StkItem_phase) #2;
+                  ] M_STK_SP + sp_now #1
+                // `$ \N<d> body val` -> OP_LET (skip `\N<d>`, parse body=a, val=b)
+                let _setlet = } ast_at(id, AstNode_op) OP_LET;
+                let _sk_lam = W #16 | #9223372036854775808 #0
+                  let lp = [ M_SRC_POS;
+                  ? - [ M_SRC_LEN lp #0
+                    let lc = load8 b_addr(src_buf, lp);
+                    let is_ws = | | | = lc #32 = lc #9 = lc #10 = lc #13;
+                    ? is_ws #0
+                      let _inc = ] M_SRC_POS + lp #1;
+                      #9223372036854775808;
+                let _sk_tag = ] M_SRC_POS + [ M_SRC_POS #3; // skip `\N0` / `\N1` / `\N2`
+                let sp_now = [ M_STK_SP;
+                let _l0 = } stk_at(sp_now, StkItem_node) id;
+                let _l1 = } stk_at(sp_now, StkItem_phase) #2;
+                let _l2 = } stk_at(+ sp_now #1, StkItem_node) id;
+                let _l3 = } stk_at(+ sp_now #1, StkItem_phase) #1;
+                ] M_STK_SP + sp_now #2
+                // `d` -> OP_VAR 3
+                let _sv = } ast_at(id, AstNode_op) OP_VAR;
+                } ast_at(id, AstNode_a) #3
+              // `c` -> OP_VAR 2
+              let _sv = } ast_at(id, AstNode_op) OP_VAR;
+              } ast_at(id, AstNode_a) #2
+            // `b` -> OP_VAR 1
+            let _sv = } ast_at(id, AstNode_op) OP_VAR;
+            } ast_at(id, AstNode_a) #1
+          // `a` -> OP_VAR 0
+          let _sv = } ast_at(id, AstNode_op) OP_VAR;
+          } ast_at(id, AstNode_a) #0
+        // `@<u64>` -> OP_VAR idx
+        let _setvar = } ast_at(id, AstNode_op) OP_VAR;
+        let _zv = ] M_TMP0 #0;
+        let _vnum = W #32 | #9223372036854775808 #0
+          let np = [ M_SRC_POS;
+          ? - [ M_SRC_LEN np #0
+            let dc = load8 b_addr(src_buf, np);
+            let is_d = * - #58 dc - dc #47;
+            ? is_d #0
+              let _acc = ] M_TMP0 + * [ M_TMP0 #10 - dc #48;
+              let _inc = ] M_SRC_POS + np #1;
+              #9223372036854775808;
+        } ast_at(id, AstNode_a) [ M_TMP0
       // `#<u64>` literal
       let _setlit = } ast_at(id, AstNode_op) OP_LIT;
       let _znum = ] M_TMP0 #0;
@@ -323,21 +418,27 @@ let _parse_loop = W #16384 | #9223372036854775808 #0
 // =========================================================================
 let _jl0 = ] M_JIT_LEN #0;
 
-// Win64 Prologue: push rbx, r12, r13, r14, r15; mov r14, rdx; mov r12, [r14+8]; mov r13, [r14+32]; xor r15d, r15d
-let _pr0 = emit1(#83);                    // push rbx
+// Win64 Prologue: push rbx, rbp, r12, r13, r14, r15; mov r14, rdx; mov r12, [r14+8]; mov r13, [r14+32]; xor r15d, r15d
+// Plus 4KB lexical env stack frame: mov rbp, rsp; sub rsp, 4096; mov [rsp], r15; mov rbx, rbp
+let _pr0 = emit2(#83, #85);               // push rbx; push rbp
 let _pr1 = emit4(#65, #84, #65, #85);     // push r12; push r13
 let _pr2 = emit4(#65, #86, #65, #87);     // push r14; push r15
 let _pr3 = emit3(#73, #137, #214);        // mov r14, rdx
 let _pr4 = emit4(#77, #139, #102, #8);    // mov r12, [r14 + 8]
 let _pr5 = emit4(#77, #139, #110, #32);   // mov r13, [r14 + 32]
 let _pr6 = emit3(#69, #49, #255);         // xor r15d, r15d
+let _pr7 = emit3(#72, #137, #229);        // mov rbp, rsp
+let _pr8 = emit3(#72, #129, #236);        // sub rsp, 4096
+let _pr9 = emit_u32_jit(#4096);
+let _pra = emit4(#76, #137, #60, #36);    // mov [rsp], r15 (touch guard page)
+let _prb = emit3(#72, #137, #235);        // mov rbx, rbp
 
 // Post-order stack: phase=0 (visit), phase=1 (emit op), phase=2 (ifz after c), phase=3 (ifz after t), phase=4 (ifz after f)
 let _g0 = } stk_at(#0, StkItem_node) #0;
 let _g1 = } stk_at(#0, StkItem_phase) #0;
 let _g2 = ] M_STK_SP #1;
 
-let _cg_loop = W #32768 | #9223372036854775808 #0
+let _cg_loop = W #262144 | #9223372036854775808 #0
   let sp = [ M_STK_SP;
   ? sp #0
     let nsp = - sp #1;
@@ -349,26 +450,71 @@ let _cg_loop = W #32768 | #9223372036854775808 #0
     let _step = ? ph
       // phase == 0: expand children or emit leaf
       ? = op OP_LIT
-        ? = op OP_IFZ
-          // Non-IFZ op: push (id, 1) then children in reverse order
-          let is_unary = | | = op OP_LOAD = op OP_ALOAD = op OP_ALOAD8;
-          let _e0 = } stk_at(nsp, StkItem_node) id;
-          let _e1 = } stk_at(nsp, StkItem_phase) #1;
-          ? is_unary
-            let _e2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_b);
-            let _e3 = } stk_at(+ nsp #1, StkItem_phase) #0;
-            let _e4 = } stk_at(+ nsp #2, StkItem_node) { ast_at(id, AstNode_a);
-            let _e5 = } stk_at(+ nsp #2, StkItem_phase) #0;
-            ] M_STK_SP + nsp #3
-            let _e2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_a);
-            let _e3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+        ? = op OP_VAR
+          ? = op OP_IFZ
+            ? = op OP_LET
+              ? | = op OP_LOOP = op OP_WHILE
+                ? = op OP_RECV
+                  ? = op OP_EMIT
+                    // Non-IFZ/LET/LOOP/EMIT/RECV op: push (id, 1) then children in reverse order
+                    let is_unary = | | = op OP_LOAD = op OP_ALOAD = op OP_ALOAD8;
+                    let _e0 = } stk_at(nsp, StkItem_node) id;
+                    let _e1 = } stk_at(nsp, StkItem_phase) #1;
+                    ? is_unary
+                      let _e2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_b);
+                      let _e3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+                      let _e4 = } stk_at(+ nsp #2, StkItem_node) { ast_at(id, AstNode_a);
+                      let _e5 = } stk_at(+ nsp #2, StkItem_phase) #0;
+                      ] M_STK_SP + nsp #3
+                      let _e2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_a);
+                      let _e3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+                      ] M_STK_SP + nsp #2
+                    // OP_EMIT: push (id, 1) then payload (b, 0)
+                    let _em0 = } stk_at(nsp, StkItem_node) id;
+                    let _em1 = } stk_at(nsp, StkItem_phase) #1;
+                    let _em2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_b);
+                    let _em3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+                    ] M_STK_SP + nsp #2
+                  // OP_RECV: mov r11,rsp; and rsp,-16; push r11; sub rsp,40; mov rcx,[r14]; mov edx,ch; call [r14+24]; mov rsp,[rsp+40]; push rax
+                  let _r0 = emit3(#73, #137, #227);
+                  let _r1 = emit4(#72, #131, #228, #240);
+                  let _r2 = emit2(#65, #83);
+                  let _r3 = emit4(#72, #131, #236, #40);
+                  let _r4 = emit3(#73, #139, #14);
+                  let _r5 = emit1(#186);
+                  let _r6 = emit_u32_jit({ ast_at(id, AstNode_a));
+                  let _r7 = emit4(#65, #255, #86, #24);
+                  let _r8 = emit4(#72, #139, #100, #36);
+                  let _r9 = emit2(#40, #80);
+                  #0
+                // LOOP/WHILE: push (id, 7), (init=b, 0), (n=a, 0)
+                let _lp0 = } stk_at(nsp, StkItem_node) id;
+                let _lp1 = } stk_at(nsp, StkItem_phase) #7;
+                let _lp2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_b);
+                let _lp3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+                let _lp4 = } stk_at(+ nsp #2, StkItem_node) { ast_at(id, AstNode_a);
+                let _lp5 = } stk_at(+ nsp #2, StkItem_phase) #0;
+                ] M_STK_SP + nsp #3
+              // LET: push (id, 6) [pop_env], (body=a, 0), (id, 5) [push_env], (val=b, 0)
+              let _lt0 = } stk_at(nsp, StkItem_node) id;
+              let _lt1 = } stk_at(nsp, StkItem_phase) #6;
+              let _lt2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_a);
+              let _lt3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+              let _lt4 = } stk_at(+ nsp #2, StkItem_node) id;
+              let _lt5 = } stk_at(+ nsp #2, StkItem_phase) #5;
+              let _lt6 = } stk_at(+ nsp #3, StkItem_node) { ast_at(id, AstNode_b);
+              let _lt7 = } stk_at(+ nsp #3, StkItem_phase) #0;
+              ] M_STK_SP + nsp #4
+            // IFZ: push (id, 2) then cond (a, 0)
+            let _i0 = } stk_at(nsp, StkItem_node) id;
+            let _i1 = } stk_at(nsp, StkItem_phase) #2;
+            let _i2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_a);
+            let _i3 = } stk_at(+ nsp #1, StkItem_phase) #0;
             ] M_STK_SP + nsp #2
-          // IFZ: push (id, 2) then cond (a, 0)
-          let _i0 = } stk_at(nsp, StkItem_node) id;
-          let _i1 = } stk_at(nsp, StkItem_phase) #2;
-          let _i2 = } stk_at(+ nsp #1, StkItem_node) { ast_at(id, AstNode_a);
-          let _i3 = } stk_at(+ nsp #1, StkItem_phase) #0;
-          ] M_STK_SP + nsp #2
+          // OP_VAR: mov rax, [rbx + k*8]; push rax
+          let _v0 = emit3(#72, #139, #131);
+          let _v1 = emit_u32_jit(* { ast_at(id, AstNode_a) #8);
+          emit1(#80)
         // OP_LIT: mov rax, imm64; push rax
         let _l0 = emit2(#72, #184);
         let _l1 = emit_u64_jit({ ast_at(id, AstNode_a));
@@ -378,11 +524,59 @@ let _cg_loop = W #32768 | #9223372036854775808 #0
       ? = ph #1
         ? = ph #2
           ? = ph #3
-            // phase == 4: IFZ after else -> patch jmp_end
-            let jmp_patch = { ast_at(id, AstNode_c);
-            let cur = [ M_JIT_LEN;
-            let rel = - cur + jmp_patch #4;
-            emit_u32_at(jit_buf, jmp_patch, rel)
+            ? = ph #4
+              ? = ph #5
+                ? = ph #6
+                  ? = ph #7
+                    // phase == 8: LOOP/WHILE tail -> pop rax; add rbx,8; pop rcx; dec rcx; jmp header; patch jz_done; push rax
+                    let _t0 = emit1(#88);                      // pop rax
+                    let _t1 = emit4(#72, #131, #195, #8);      // add rbx, 8
+                    let _t2 = emit4(#89, #72, #255, #201);     // pop rcx; dec rcx
+                    let _t3 = emit1(#233);                     // jmp rel32
+                    let hdr_off = { ast_at(id, AstNode_a);
+                    let cur_j = [ M_JIT_LEN;
+                    let back_rel = + - #4294967296 + cur_j #4 hdr_off;
+                    let _t4 = emit_u32_jit(back_rel);
+                    let done_off = [ M_JIT_LEN;
+                    let jz_patch = { ast_at(id, AstNode_b);
+                    let _tp = emit_u32_at(jit_buf, jz_patch, - done_off + jz_patch #4);
+                    emit1(#80)                                 // push rax
+                    // phase == 7: LOOP/WHILE header -> pop rax; pop rcx; test; jz done; push rcx; sub rbx,8; mov [rbx],rax; push (id,8), (body,0)
+                    let _h0 = emit2(#88, #89);                 // pop rax; pop rcx
+                    let _sh = } ast_at(id, AstNode_a) [ M_JIT_LEN;
+                    let _hc = ? = op OP_WHILE
+                      // OP_LOOP: test rcx, rcx
+                      emit3(#72, #133, #201)
+                      // OP_WHILE: test rcx,rcx; setnz dl; test rax,rax; sets dh; test dl,dh
+                      let _w0 = emit3(#72, #133, #201);
+                      let _w1 = emit3(#15, #149, #194);
+                      let _w2 = emit3(#72, #133, #192);
+                      let _w3 = emit3(#15, #152, #198);
+                      emit2(#132, #242);
+                    let _h1 = emit2(#15, #132);                // jz rel32
+                    let jz_patch = [ M_JIT_LEN;
+                    let _h2 = emit_u32_jit(#0);
+                    let _sb = } ast_at(id, AstNode_b) jz_patch;
+                    let _h3 = emit1(#81);                      // push rcx
+                    let _h4 = emit4(#72, #131, #235, #8);      // sub rbx, 8
+                    let _h5 = emit3(#72, #137, #3);            // mov [rbx], rax
+                    let body_id = { ast_at(id, AstNode_c);
+                    let _p0 = } stk_at(nsp, StkItem_node) id;
+                    let _p1 = } stk_at(nsp, StkItem_phase) #8;
+                    let _p2 = } stk_at(+ nsp #1, StkItem_node) body_id;
+                    let _p3 = } stk_at(+ nsp #1, StkItem_phase) #0;
+                    ] M_STK_SP + nsp #2
+                  // phase == 6: LET pop_env -> add rbx, 8
+                  emit4(#72, #131, #195, #8)
+                // phase == 5: LET push_env -> pop rax; sub rbx, 8; mov [rbx], rax
+                let _e0 = emit1(#88);
+                let _e1 = emit4(#72, #131, #235, #8);
+                emit3(#72, #137, #3)
+              // phase == 4: IFZ after else -> patch jmp_end
+              let jmp_patch = { ast_at(id, AstNode_c);
+              let cur = [ M_JIT_LEN;
+              let rel = - cur + jmp_patch #4;
+              emit_u32_at(jit_buf, jmp_patch, rel)
             // phase == 3: IFZ after then -> emit jmp end, patch jnz_else, push (id, 4) & else
             let _j0 = emit1(#233); // jmp rel32
             let jmp_patch = [ M_JIT_LEN;
@@ -425,14 +619,27 @@ let _cg_loop = W #32768 | #9223372036854775808 #0
                               ? = op OP_ALOAD
                                 ? = op OP_ASTORE
                                   ? = op OP_ALOAD8
-                                    // OP_ASTORE8: pop rax; pop rcx; and ecx,0x7FFFFF; and eax,255; mov [r13+rcx+0],al; push rax
-                                    let _0 = emit2(#88, #89);
-                                    let _1 = emit2(#129, #225);
-                                    let _2 = emit_u32_jit(#8388607);
-                                    let _3 = emit1(#37);
-                                    let _4 = emit_u32_jit(#255);
-                                    let _5 = emit4(#65, #136, #68, #13);
-                                    emit2(#0, #80)
+                                    ? = op OP_EMIT
+                                      // OP_ASTORE8: pop rax; pop rcx; and ecx,0x7FFFFF; and eax,255; mov [r13+rcx+0],al; push rax
+                                      let _0 = emit2(#88, #89);
+                                      let _1 = emit2(#129, #225);
+                                      let _2 = emit_u32_jit(#8388607);
+                                      let _3 = emit1(#37);
+                                      let _4 = emit_u32_jit(#255);
+                                      let _5 = emit4(#65, #136, #68, #13);
+                                      emit2(#0, #80)
+                                      // OP_EMIT: pop rax; mov r8,rax; mov r11,rsp; and rsp,-16; push r11; sub rsp,40; mov rcx,[r14]; mov edx,ch; call [r14+16]; mov rsp,[rsp+40]; push rax
+                                      let _0 = emit4(#88, #73, #137, #192);
+                                      let _1 = emit3(#73, #137, #227);
+                                      let _2 = emit4(#72, #131, #228, #240);
+                                      let _3 = emit2(#65, #83);
+                                      let _4 = emit4(#72, #131, #236, #40);
+                                      let _5 = emit3(#73, #139, #14);
+                                      let _6 = emit1(#186);
+                                      let _7 = emit_u32_jit({ ast_at(id, AstNode_a));
+                                      let _8 = emit4(#65, #255, #86, #16);
+                                      let _9 = emit4(#72, #139, #100, #36);
+                                      emit2(#40, #80)
                                     // OP_ALOAD8: pop rax; and eax,0x7FFFFF; movzx eax,byte [r13+rax+0]; push rax
                                     let _0 = emit2(#88, #37);
                                     let _1 = emit_u32_jit(#8388607);
@@ -500,11 +707,11 @@ let _cg_loop = W #32768 | #9223372036854775808 #0
 
     #9223372036854775808;
 
-// Win64 Epilogue: pop rax; pop r15; pop r14; pop r13; pop r12; pop rbx; ret
-let _ep0 = emit1(#88);                    // pop rax
+// Win64 Epilogue: pop rax; mov rsp, rbp; pop r15; pop r14; pop r13; pop r12; pop rbp; pop rbx; ret
+let _ep0 = emit4(#88, #72, #137, #236);   // pop rax; mov rsp, rbp
 let _ep1 = emit4(#65, #95, #65, #94);     // pop r15; pop r14
 let _ep2 = emit4(#65, #93, #65, #92);     // pop r13; pop r12
-let _ep3 = emit2(#91, #195);              // pop rbx; ret
+let _ep3 = emit3(#93, #91, #195);         // pop rbp; pop rbx; ret
 
 // =========================================================================
 // STAGE 5: Standalone Windows PE32+ .exe Packer (jit_buf -> pe_buf)
@@ -516,104 +723,119 @@ let _zpe = ^ #512 #0
   + i #1;
 let _pl0 = ] M_PE_LEN #512;
 
-// Entry Stub at .text+0 (file offset 0x200, RVA 0x1000)
-// sub rsp, 2152
-let _s0 = pe3(#72, #129, #236);
-let _s1 = pe_u32(#2152);
-// Zero mem[0..256]: xor eax,eax; lea rdi,[rsp+32]; mov ecx,256; rep stosq
-let _s2 = pe4(#49, #192, #72, #141);
-let _s3 = pe4(#124, #36, #32, #185);
-let _s4 = pe4(#0, #1, #0, #0);
-let _s5 = pe3(#243, #72, #171);
+// Entry Stub + pe_recv + pe_emit (8-import Win64 OS RPC runtime + tool_id 20 + 256KB read)
+// STUB_LEN = 837 bytes; call_jit patch at .text+164 (0xA4); 16 internal rel32s pre-patched.
+let _st0 = pe_u64(#3530822143978537288);
+let _st1 = pe_u64(#52108211772016832);
+let _st2 = pe_u64(#14497557005285195777);
+let _st3 = pe_u64(#51862866118049978);
+let _st4 = pe_u64(#5193705979952);
+let _st5 = pe_u64(#5188146770732252928);
+let _st6 = pe_u64(#5188146806166684809);
+let _st7 = pe_u64(#5188146806300902537);
+let _st8 = pe_u64(#35704308935);
+let _st9 = pe_u64(#18446744029568696320);
+let _st10 = pe_u64(#9892156581519300095);
+let _st11 = pe_u64(#10180386957811000452);
+let _st12 = pe_u64(#9892156581658240132);
+let _st13 = pe_u64(#10180386957807330436);
+let _st14 = pe_u64(#2892582585834153028);
+let _st15 = pe_u64(#40538501002821640);
+let _st16 = pe_u64(#590011702843015168);
+let _st17 = pe_u64(#126467682336768);
+let _st18 = pe_u64(#2313529307252736);
+let _st19 = pe_u64(#2316139442907721984);
+let _st20 = pe_u64(#3892314120);
+let _st21 = pe_u64(#4477902448417278280);
+let _st22 = pe_u64(#724242568556052488);
+let _st23 = pe_u64(#197876908628294209);
+let _st24 = pe_u64(#17507543243540135936);
+let _st25 = pe_u64(#1623775261490201216);
+let _st26 = pe_u64(#5254704334964836351);
+let _st27 = pe_u64(#5188146806569340043);
+let _st28 = pe_u64(#10127835767364514441);
+let _st29 = pe_u64(#4956009079782244388);
+let _st30 = pe_u64(#1584985593857712164);
+let _st31 = pe_u64(#1585224776291450880);
+let _st32 = pe_u64(#863146623855755264);
+let _st33 = pe_u64(#3585718805919696245);
+let _st34 = pe_u64(#248835950472905664);
+let _st35 = pe_u64(#6071229800956280881);
+let _st36 = pe_u64(#9459906955423339841);
+let _st37 = pe_u64(#3209744700303560940);
+let _st38 = pe_u64(#205921242926372);
+let _st39 = pe_u64(#9893283580937764864);
+let _st40 = pe_u64(#1439044327031523568);
+let _st41 = pe_u64(#17907156543358600207);
+let _st42 = pe_u64(#9439544820722044690);
+let _st43 = pe_u64(#637870738168);
+let _st44 = pe_u64(#170991491020931);
+let _st45 = pe_u64(#81772943406301952);
+let _st46 = pe_u64(#3142057984);
+let _st47 = pe_u64(#471595982258176);
+let _st48 = pe_u64(#6092609256468464896);
+let _st49 = pe_u64(#16771767784748941525);
+let _st50 = pe_u64(#5515583260699084048);
+let _st51 = pe_u64(#5203949280633294884);
+let _st52 = pe_u64(#539247815);
+let _st53 = pe_u64(#13872494227184686591);
+let _st54 = pe_u64(#6668423673276761103);
+let _st55 = pe_u64(#18374686485827368996);
+let _st56 = pe_u64(#14306044856156291093);
+let _st57 = pe_u64(#15383325784055156549);
+let _st58 = pe_u64(#1218717693214542848);
+let _st59 = pe_u64(#8343826348229900047);
+let _st60 = pe_u64(#537265929235761678);
+let _st61 = pe_u64(#16856669682325718152);
+let _st62 = pe_u64(#798863917369);
+let _st63 = pe_u64(#598290098243648);
+let _st64 = pe_u64(#5197160710144);
+let _st65 = pe_u64(#1161240051664896);
+let _st66 = pe_u64(#10181467464324677632);
+let _st67 = pe_u64(#3550455199095117132);
+let _st68 = pe_u64(#36072933256808649);
+let _st69 = pe_u64(#13550676701872128);
+let _st70 = pe_u64(#94472503296);
+let _st71 = pe_u64(#16898649293861373952);
+let _st72 = pe_u64(#9893501873875320832);
+let _st73 = pe_u64(#1218999172502998521);
+let _st74 = pe_u64(#15372066784919621445);
+let _st75 = pe_u64(#2371357727122869504);
+let _st76 = pe_u64(#2615620844385668933);
+let _st77 = pe_u64(#35340144822328);
+let _st78 = pe_u64(#369033216);
+let _st79 = pe_u64(#6192421726373513);
+let _st80 = pe_u64(#11710502482537873408);
+let _st81 = pe_u64(#16805221989420630016);
+let _st82 = pe_u64(#15471851833881788569);
+let _st83 = pe_u64(#204512741330251);
+let _st84 = pe_u64(#7386267648);
+let _st85 = pe_u64(#2316051731085603141);
+let _st86 = pe_u64(#2613432795833303043);
+let _st87 = pe_u64(#4956009079781752872);
+let _st88 = pe_u64(#1584985593857716260);
+let _st89 = pe_u64(#18444636619156750336);
+let _st90 = pe_u64(#9892438056501740559);
+let _st91 = pe_u64(#5328472277124730055);
+let _st92 = pe_u64(#5463630574164961985);
+let _st93 = pe_u64(#5327909322998764685);
+let _st94 = pe_u64(#5026218460357650625);
+let _st95 = pe_u64(#202589420765317);
+let _st96 = pe_u64(#5203949280633290756);
+let _st97 = pe_u64(#539247815);
+let _st98 = pe_u64(#14305965691319096831);
+let _st99 = pe_u64(#94488856908);
+let _st100 = pe_u64(#4965250008320);
+let _st101 = pe_u64(#6667941228775770880);
+let _st102 = pe_u64(#14160241748236306468);
+let _st103 = pe_u64(#4709992658378899792);
+let _st832 = pe1(#92);
+let _st833 = pe1(#95);
+let _st834 = pe1(#94);
+let _st835 = pe1(#91);
+let _st836 = pe1(#195);
 
-// VirtualAlloc(0, 8MB, 0x3000, 0x04)
-let _v0 = pe2(#49, #201);                 // xor ecx, ecx
-let _v1 = pe1(#186);                      // mov edx, 0x800000
-let _v2 = pe_u32(#8388608);
-let _v3 = pe2(#65, #184);                 // mov r8d, 0x3000
-let _v4 = pe_u32(#12288);
-let _v5 = pe2(#65, #185);                 // mov r9d, 4
-let _v6 = pe_u32(#4);
-let _v7 = pe2(#255, #21);                 // call [rip + iat_virtualalloc]
-let _pv = ] M_P_VALLOC [ M_PE_LEN;
-let _v8 = pe_u32(#0);
-// Store arena ptr at [rsp+2112] (HostVTable.arena)
-let _v9 = pe4(#72, #137, #132, #36);
-let _va = pe_u32(#2112);
-
-// HostVTable at [rsp+2080]: ctx=0, mem=rsp+32, emit=noop, recv=noop
-let _h0 = pe4(#72, #199, #132, #36);
-let _h1 = pe_u32(#2080);
-let _h2 = pe_u32(#0);
-let _h3 = pe4(#72, #141, #68, #36);       // lea rax, [rsp+32]
-let _h4 = pe1(#32);
-let _h5 = pe4(#72, #137, #132, #36);
-let _h6 = pe_u32(#2088);
-let _h7 = pe3(#72, #141, #5);             // lea rax, [rip + noop]
-let _pn = ] M_P_NOOP [ M_PE_LEN;
-let _h8 = pe_u32(#0);
-let _h9 = pe4(#72, #137, #132, #36);
-let _ha = pe_u32(#2096);
-let _hb = pe4(#72, #137, #132, #36);
-let _hc = pe_u32(#2104);
-
-// Call jit_code(0, rsp+2080)
-let _j0 = pe2(#49, #201);                 // xor ecx, ecx
-let _j1 = pe4(#72, #141, #148, #36);      // lea rdx, [rsp+2080]
-let _j2 = pe_u32(#2080);
-let _j3 = pe1(#232);                      // call jit_code
-let _pj = ] M_P_CALLJIT [ M_PE_LEN;
-let _j4 = pe_u32(#0);
-
-// mov rbx, rax
-let _r0 = pe3(#72, #137, #195);
-// Format rax as decimal + "\r\n" at [rsp+2110]
-let _f0 = pe4(#72, #141, #180, #36);
-let _f1 = pe_u32(#2110);
-let _f2 = pe4(#102, #199, #6, #13);
-let _f3 = pe1(#10);
-let _f4 = pe2(#65, #186);
-let _f5 = pe_u32(#10);
-let _f6 = pe1(#191);
-let _f7 = pe_u32(#2);
-// div loop (21 bytes -> jnz -21 = 0xEB)
-let _d0 = pe4(#49, #210, #73, #247);
-let _d1 = pe4(#242, #128, #194, #48);
-let _d2 = pe4(#72, #255, #206, #136);
-let _d3 = pe4(#22, #255, #199, #72);
-let _d4 = pe4(#133, #192, #117, #236);
-
-// GetStdHandle(-11)
-let _g0 = pe1(#185);
-let _g1 = pe_u32(#4294967285);
-let _g2 = pe2(#255, #21);
-let _ps = ] M_P_STDH [ M_PE_LEN;
-let _g3 = pe_u32(#0);
-
-// WriteFile(rax, rsi, edi, &[rsp+2048], 0)
-let _w0 = pe3(#72, #137, #193);
-let _w1 = pe3(#72, #137, #242);
-let _w2 = pe3(#65, #137, #248);
-let _w3 = pe4(#76, #141, #140, #36);
-let _w4 = pe_u32(#2048);
-let _w5 = pe4(#72, #199, #68, #36);
-let _w6 = pe1(#32);
-let _w7 = pe_u32(#0);
-let _w8 = pe2(#255, #21);
-let _pw = ] M_P_WF [ M_PE_LEN;
-let _w9 = pe_u32(#0);
-
-// ExitProcess(ebx)
-let _x0 = pe2(#137, #217);
-let _x1 = pe2(#255, #21);
-let _px = ] M_P_EXIT [ M_PE_LEN;
-let _x2 = pe_u32(#0);
-
-// stub_noop: xor eax, eax; ret
-let _no = ] M_NOOP_OFF - [ M_PE_LEN #512;
-let _n0 = pe3(#49, #192, #195);
-
-// Copy jit_buf into .text
+// Copy jit_buf into .text (at .text+837)
 let jit_off_in_text = - [ M_PE_LEN #512;
 let _jo = ] M_JIT_OFF jit_off_in_text;
 let jit_len = [ M_JIT_LEN;
@@ -635,53 +857,81 @@ let _pt = ^ pad_text #0
 let idata_rva = & + + #4096 text_raw #4095 #4294963200;
 let _ir = ] M_IDATA_RVA idata_rva;
 
-// Patch .text relative targets (file_off = 512 + text_off, rva = 0x1000 + text_off)
-// IAT layout in .idata: +0x28 ILT (5*8=40B), +0x50 IAT (5*8=40B): 0=ExitProcess, 1=GetStdHandle, 2=WriteFile, 3=VirtualAlloc
-let iat_rva = + idata_rva #80;
-let _p0 = emit_u32_at(pe_buf, [ M_P_NOOP, - [ M_NOOP_OFF + - [ M_P_NOOP #512 #4);
-let _p1 = emit_u32_at(pe_buf, [ M_P_CALLJIT, - [ M_JIT_OFF + - [ M_P_CALLJIT #512 #4);
-let _p2 = emit_u32_at(pe_buf, [ M_P_EXIT, - iat_rva + + #4096 - [ M_P_EXIT #512 #4);
-let _p3 = emit_u32_at(pe_buf, [ M_P_STDH, - + iat_rva #8 + + #4096 - [ M_P_STDH #512 #4);
-let _p4 = emit_u32_at(pe_buf, [ M_P_WF, - + iat_rva #16 + + #4096 - [ M_P_WF #512 #4);
-let _p5 = emit_u32_at(pe_buf, [ M_P_VALLOC, - + iat_rva #24 + + #4096 - [ M_P_VALLOC #512 #4);
+// Patch call jit_code at .text+164 (file_off = 512 + 164 = 676)
+let _pcj = emit_u32_at(pe_buf, #676, - [ M_JIT_OFF #168);
 
-// Build 512-byte .idata section at current pe_len
+// Patch 12 RIP-relative IAT calls in .text
+let iat_rva = + idata_rva #112;
+let _pi0 = emit_u32_at(pe_buf, #555, - + iat_rva #56 + #4096 #47);
+let _pi1 = emit_u32_at(pe_buf, #594, - + iat_rva #8 + #4096 #86);
+let _pi2 = emit_u32_at(pe_buf, #760, - + iat_rva #16 + #4096 #252);
+let _pi3 = emit_u32_at(pe_buf, #768, - + iat_rva #0 + #4096 #260);
+let _pi4 = emit_u32_at(pe_buf, #938, - + iat_rva #16 + #4096 #430);
+let _pi5 = emit_u32_at(pe_buf, #961, - + iat_rva #48 + #4096 #453);
+let _pi6 = emit_u32_at(pe_buf, #1077, - + iat_rva #32 + #4096 #569);
+let _pi7 = emit_u32_at(pe_buf, #1140, - + iat_rva #16 + #4096 #632);
+let _pi8 = emit_u32_at(pe_buf, #1151, - + iat_rva #40 + #4096 #643);
+let _pi9 = emit_u32_at(pe_buf, #1224, - + iat_rva #32 + #4096 #716);
+let _pi10 = emit_u32_at(pe_buf, #1298, - + iat_rva #24 + #4096 #790);
+let _pi11 = emit_u32_at(pe_buf, #1309, - + iat_rva #40 + #4096 #801);
+
+// Build 512-byte .idata section (8 kernel32.dll imports)
 let idata_file_off = [ M_PE_LEN;
 let _zid = ^ #512 #0
   let i = @0;
   let _w = pe1(#0);
   + i #1;
 
-// IDT[0]: ILT=+0x28(40), Name=+0x78(120), IAT=+0x50(80)
+// IDT[0]: ILT=+0x28(40), Name=+0xB8(184), IAT=+0x70(112)
 let _i0 = emit_u32_at(pe_buf, idata_file_off, + idata_rva #40);
-let _i1 = emit_u32_at(pe_buf, + idata_file_off #12, + idata_rva #120);
-let _i2 = emit_u32_at(pe_buf, + idata_file_off #16, + idata_rva #80);
+let _i1 = emit_u32_at(pe_buf, + idata_file_off #12, + idata_rva #184);
+let _i2 = emit_u32_at(pe_buf, + idata_file_off #16, + idata_rva #112);
 
-// Hint/Name RVAs: +0x88(136) ExitProcess, +0x96(150) GetStdHandle, +0xA6(166) WriteFile, +0xB2(178) VirtualAlloc
-let _l0 = emit_u64_at(pe_buf, + idata_file_off #40, + idata_rva #136);
-let _l1 = emit_u64_at(pe_buf, + idata_file_off #48, + idata_rva #150);
-let _l2 = emit_u64_at(pe_buf, + idata_file_off #56, + idata_rva #166);
-let _l3 = emit_u64_at(pe_buf, + idata_file_off #64, + idata_rva #178);
-let _a0 = emit_u64_at(pe_buf, + idata_file_off #80, + idata_rva #136);
-let _a1 = emit_u64_at(pe_buf, + idata_file_off #88, + idata_rva #150);
-let _a2 = emit_u64_at(pe_buf, + idata_file_off #96, + idata_rva #166);
-let _a3 = emit_u64_at(pe_buf, + idata_file_off #104, + idata_rva #178);
+// ILT + IAT entries (Hint/Name RVAs)
+let _l0 = emit_u64_at(pe_buf, + idata_file_off #40,  + idata_rva #200);
+let _l1 = emit_u64_at(pe_buf, + idata_file_off #48,  + idata_rva #214);
+let _l2 = emit_u64_at(pe_buf, + idata_file_off #56,  + idata_rva #230);
+let _l3 = emit_u64_at(pe_buf, + idata_file_off #64,  + idata_rva #242);
+let _l4 = emit_u64_at(pe_buf, + idata_file_off #72,  + idata_rva #254);
+let _l5 = emit_u64_at(pe_buf, + idata_file_off #80,  + idata_rva #268);
+let _l6 = emit_u64_at(pe_buf, + idata_file_off #88,  + idata_rva #282);
+let _l7 = emit_u64_at(pe_buf, + idata_file_off #96,  + idata_rva #300);
 
-// "kernel32.dll\0" at +120
-let _k0 = emit_u64_at(pe_buf, + idata_file_off #120, #3617354108609127787); // "kernel32"
-let _k1 = emit_u32_at(pe_buf, + idata_file_off #128, #1819042862);          // ".dll"
-// "ExitProcess\0" at +138
-let _e0 = emit_u64_at(pe_buf, + idata_file_off #138, #7165071222045767749); // "ExitProc"
-let _e1 = emit_u32_at(pe_buf, + idata_file_off #146, #7566181);             // "ess\0"
-// "GetStdHandle\0" at +152
-let _g0 = emit_u64_at(pe_buf, + idata_file_off #152, #7009963270781297991); // "GetStdHa"
-let _g1 = emit_u32_at(pe_buf, + idata_file_off #160, #1701602414);          // "ndle"
-// "WriteFile\0" at +168
-let _w0 = emit_u64_at(pe_buf, + idata_file_off #168, #7811852430209544791); // "WriteFil"
-let _w1 = emit_u16_at(pe_buf, + idata_file_off #176, #101);                 // "e\0"
-// "VirtualAlloc\0" at +180
-let _v0 = emit_u64_at(pe_buf, + idata_file_off #180, #4714250067042789718); // "VirtualA"
-let _v1 = emit_u32_at(pe_buf, + idata_file_off #188, #1668246636);          // "lloc"
+let _a0 = emit_u64_at(pe_buf, + idata_file_off #112, + idata_rva #200);
+let _a1 = emit_u64_at(pe_buf, + idata_file_off #120, + idata_rva #214);
+let _a2 = emit_u64_at(pe_buf, + idata_file_off #128, + idata_rva #230);
+let _a3 = emit_u64_at(pe_buf, + idata_file_off #136, + idata_rva #242);
+let _a4 = emit_u64_at(pe_buf, + idata_file_off #144, + idata_rva #254);
+let _a5 = emit_u64_at(pe_buf, + idata_file_off #152, + idata_rva #268);
+let _a6 = emit_u64_at(pe_buf, + idata_file_off #160, + idata_rva #282);
+let _a7 = emit_u64_at(pe_buf, + idata_file_off #168, + idata_rva #300);
+
+// "kernel32.dll\0" at +184
+let _k0 = emit_u64_at(pe_buf, + idata_file_off #184, #3617354108609127787);
+let _k1 = emit_u32_at(pe_buf, + idata_file_off #192, #1819042862);
+// "ExitProcess\0" at +202
+let _e0 = emit_u64_at(pe_buf, + idata_file_off #202, #7165071222045767749);
+let _e1 = emit_u32_at(pe_buf, + idata_file_off #210, #7566181);
+// "GetStdHandle\0" at +216
+let _g0 = emit_u64_at(pe_buf, + idata_file_off #216, #7009963270781297991);
+let _g1 = emit_u32_at(pe_buf, + idata_file_off #224, #1701602414);
+// "WriteFile\0" at +232
+let _w0 = emit_u64_at(pe_buf, + idata_file_off #232, #7811852430209544791);
+let _w1 = emit_u16_at(pe_buf, + idata_file_off #240, #101);
+// "ReadFile\0" at +244
+let _r0 = emit_u64_at(pe_buf, + idata_file_off #244, #7308332046368204114);
+// "CreateFileA\0" at +256
+let _c0 = emit_u64_at(pe_buf, + idata_file_off #256, #7585862172876829251);
+let _c1 = emit_u32_at(pe_buf, + idata_file_off #264, #4285804);
+// "CloseHandle\0" at +270
+let _h0 = emit_u64_at(pe_buf, + idata_file_off #270, #7953718017478585411);
+let _h1 = emit_u32_at(pe_buf, + idata_file_off #278, #6646884);
+// "GetCommandLineA\0" at +284
+let _m0 = emit_u64_at(pe_buf, + idata_file_off #284, #7020387718780970311);
+let _m1 = emit_u64_at(pe_buf, + idata_file_off #292, #18407398373614702);
+// "VirtualAlloc\0" at +302
+let _v0 = emit_u64_at(pe_buf, + idata_file_off #302, #4714250067042789718);
+let _v1 = emit_u32_at(pe_buf, + idata_file_off #310, #1668246636);
 
 // Fill PE32+ Headers at pe_buf[0..512]
 let size_of_image = & + + idata_rva #512 #4095 #4294963200;
@@ -711,12 +961,12 @@ let _sk = emit_u64_at(pe_buf, #168, #4096);              // StackCommit
 let _hr = emit_u64_at(pe_buf, #176, #1048576);           // HeapReserve
 let _hk = emit_u64_at(pe_buf, #184, #4096);              // HeapCommit
 let _nr = emit_u32_at(pe_buf, #196, #16);                // NumberOfRvaAndSizes
-// DataDirectory[1] = Import Table (at 88+112+8 = 208), DataDirectory[12] = IAT (at 88+112+96 = 296)
+// DataDirectory[1] = Import Table (at 208), DataDirectory[12] = IAT (at 296, size=72)
 let _d1 = emit_u32_at(pe_buf, #208, idata_rva);
 let _d2 = emit_u32_at(pe_buf, #212, #40);
 let _d3 = emit_u32_at(pe_buf, #296, iat_rva);
-let _d4 = emit_u32_at(pe_buf, #300, #40);
-// Section Header 0: .text at 88+240 = 328
+let _d4 = emit_u32_at(pe_buf, #300, #72);
+// Section Header 0: .text at 328
 let _t0 = emit_u64_at(pe_buf, #328, #500236121134);      // ".text\0\0\0"
 let _t1 = emit_u32_at(pe_buf, #336, text_virt);
 let _t2 = emit_u32_at(pe_buf, #340, #4096);
@@ -725,7 +975,7 @@ let _t4 = emit_u32_at(pe_buf, #348, #512);
 let _t5 = emit_u32_at(pe_buf, #364, #1610612768);        // 0x60000020
 // Section Header 1: .idata at 368
 let _i0 = emit_u64_at(pe_buf, #368, #107152478071086);   // ".idata\0\0"
-let _i1 = emit_u32_at(pe_buf, #376, #196);
+let _i1 = emit_u32_at(pe_buf, #376, #316);
 let _i2 = emit_u32_at(pe_buf, #380, idata_rva);
 let _i3 = emit_u32_at(pe_buf, #384, #512);
 let _i4 = emit_u32_at(pe_buf, #388, + #512 text_raw);
@@ -735,8 +985,25 @@ let _i5 = emit_u32_at(pe_buf, #404, #3221225536);        // 0xC0000040
 // STAGE 6: Write <output.exe> via OS RPC 10 & Print Status via OS RPC 19
 // =========================================================================
 let total_pe = [ M_PE_LEN;
-let _tx_wr = !10 rpc_fwrite(out_path_buf, pe_buf, total_pe);
-let written = & ~11 #65535;
+let _wpos0 = ] M_TMP0 #0;
+let _wsum0 = ] M_TMP1 #0;
+let _wchunks = W #64 | #9223372036854775808 #0
+  let pos = [ M_TMP0;
+  let rem = - [ M_PE_LEN pos;
+  ? rem #0
+    let clen = ? - rem #32768 rem #32768;
+    let _cp = ^ clen #0
+      let i = @0;
+      let _sb = store8 b_addr(io_chunk_buf, i) load8 b_addr(pe_buf, + [ M_TMP0 i);
+      + i #1;
+    let _tx = ? pos
+      !10 rpc_fwrite(out_path_buf, io_chunk_buf, clen)
+      !10 rpc_fappend(out_path_buf, io_chunk_buf, clen);
+    let n = & ~11 #65535;
+    let _up0 = ] M_TMP0 + pos clen;
+    let _up1 = ] M_TMP1 + [ M_TMP1 n;
+    #9223372036854775808;
+let written = [ M_TMP1;
 
 // Print "K0C_SELF OK\n"
 let _m0 = emit_u64_at(msg_buf, #0, #5065499905267806283); // "K0C_SELF"

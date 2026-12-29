@@ -58,11 +58,11 @@ fn validate_pe32_plus(pe: &[u8], expected_imports: &[&[u8]]) -> (usize, usize, u
 fn exec_emitted_jit_win64(pe: &[u8], text_raw_ptr: usize, text_vsize: usize) -> (u64, u64) {
     use k0c::jit_x64::{host_emit_count, host_recv_zero, HostVTable, JitBuffer};
 
-    // Entry stub in k0c_self.k0 calls jit_code via `e8 <rel32>` at offset 0x71 inside .text.
+    // Entry stub in k0c_self.k0 calls jit_code via `e8 <rel32>` at offset 0xA3 inside .text.
     let text = &pe[text_raw_ptr..text_raw_ptr + text_vsize];
-    assert_eq!(text[0x71], 0xE8, "expected call rel32 at .text+0x71");
-    let rel32 = i32::from_le_bytes(text[0x72..0x76].try_into().unwrap());
-    let jit_off = (0x76isize + rel32 as isize) as usize;
+    assert_eq!(text[0xA3], 0xE8, "expected call rel32 at .text+0xA3");
+    let rel32 = i32::from_le_bytes(text[0xA4..0xA8].try_into().unwrap());
+    let jit_off = (0xA8isize + rel32 as isize) as usize;
     let jit_code = &text[jit_off..];
     assert!(!jit_code.is_empty(), "empty jit_code");
 
@@ -121,12 +121,40 @@ fn self_hosted_compiler_pe_and_native_x64_parity() {
             89,
             0,
         ),
+        (
+            "let_debruijn_vars",
+            r"$\N0 $\N0 + + a b * @0 @1 #10 #20",
+            230,
+            0,
+        ),
+        (
+            "loop_bounded_sum",
+            r"^ #5 #0 + a #6",
+            30,
+            0,
+        ),
+        (
+            "loop_nested_with_mem",
+            r"] #0 ^ #4 #0 + a ^ #3 #0 + + a b #1",
+            255,
+            255,
+        ),
+        (
+            "while_bounded_early_exit",
+            r"W #100 #9223372036854775808 ? - #5 & a #1023 & a #1023 | + & a #1023 #1 #9223372036854775808",
+            5,
+            0,
+        ),
     ];
 
     let expected_self_imports: &[&[u8]] = &[
         b"ExitProcess",
         b"GetStdHandle",
         b"WriteFile",
+        b"ReadFile",
+        b"CreateFileA",
+        b"CloseHandle",
+        b"GetCommandLineA",
         b"VirtualAlloc",
     ];
 

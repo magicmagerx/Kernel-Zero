@@ -1,9 +1,9 @@
 ---
 name: kern0
-description: Write, verify, benchmark, and compile Kern0 (K0 v3.5.0) bare-metal programs to native x86-64/ARM64 machine code and standalone Windows PE32+ executables.
+description: Write, verify, benchmark, and compile Kern0 (K0 v4.0.0) bare-metal programs to native x86-64/ARM64 machine code and standalone Windows PE32+ executables (fixed-point self-hosted).
 ---
 
-# Kern0 (`K0 v3.5.0`) — Agent Coding Guide
+# Kern0 (`K0 v4.0.0`) — Agent Coding Guide
 
 Kern0 is a zero-dependency, AI-to-AI bare-metal language that compiles directly to x86-64 (AVX2 SSA JIT) and ARM64 (`aarch64`) machine code with strict effect sandboxing (`Pure < State < Agent`) and bit-exact `VM == x86-64 SSA == Tree == ARM64` parity.
 
@@ -14,6 +14,12 @@ Kern0 is a zero-dependency, AI-to-AI bare-metal language that compiles directly 
   - `k0 run --allow-fs program.k0` (enable sandboxed file I/O RPC `10`/`11`)
 - Emit a standalone Windows x64 `.exe` (no external linker, 8 MB arena, live OS I/O):
   - `k0 emit-exe program.k0 -o out.exe`
+- Emit canonical ASCII Core-K0 (used for fixed-point self-hosting):
+  - `k0 emit-core compiler/k0_self/k0c_self.k0 -o k0c_self.core.k0`
+- Fixed-point self-hosting bootstrap (`stage2.exe == stage3.exe`, `414,720 B`):
+  - `k0 emit-exe compiler/k0_self/k0c_self.k0 -o stage1.exe`
+  - `.\stage1.exe k0c_self.core.k0 stage2.exe`
+  - `.\stage2.exe k0c_self.core.k0 stage3.exe`
 - Compiler verification gates (run from repo root):
   - `cargo test --manifest-path compiler/k0c/Cargo.toml`
   - `k0c test-golden` (VM / SSA / Tree / K0B wire parity)
