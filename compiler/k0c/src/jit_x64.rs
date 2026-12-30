@@ -350,7 +350,7 @@ pub(crate) fn has_io_or_loop(expr: &Expr) -> bool {
         | Expr::Shr(e1, e2)
         | Expr::Div(e1, e2)
         | Expr::Mod(e1, e2) => has_io_or_loop(e1) || has_io_or_loop(e2),
-        Expr::Ifz(c, t, f) | Expr::ArenaDot(c, t, f) | Expr::F32DotW(c, t, f) | Expr::F32DotA(c, t, f) => {
+        Expr::Ifz(c, t, f) | Expr::ArenaDot(c, t, f) | Expr::F32DotW(c, t, f) | Expr::F32DotA(c, t, f) | Expr::I8DotW(c, t, f) | Expr::I8DotA(c, t, f) => {
             has_io_or_loop(c) || has_io_or_loop(t) || has_io_or_loop(f)
         }
         Expr::App(f, a) => has_io_or_loop(f) || has_io_or_loop(a),
@@ -393,7 +393,7 @@ pub(crate) fn max_spill_depth(expr: &Expr) -> usize {
         Expr::Loop(n, init, body) | Expr::WhileBounded(n, init, body) => max_spill_depth(n)
             .max(1 + max_spill_depth(init))
             .max(2 + max_spill_depth(body)),
-        Expr::ArenaDot(n, wb, xb) | Expr::F32DotW(n, wb, xb) | Expr::F32DotA(n, wb, xb) => max_spill_depth(n)
+        Expr::ArenaDot(n, wb, xb) | Expr::F32DotW(n, wb, xb) | Expr::F32DotA(n, wb, xb) | Expr::I8DotW(n, wb, xb) | Expr::I8DotA(n, wb, xb) => max_spill_depth(n)
             .max(1 + max_spill_depth(wb))
             .max(3 + max_spill_depth(xb)),
         Expr::Lam(_, _, _) => 0,
@@ -419,6 +419,8 @@ pub(crate) fn uses_frame(expr: &Expr) -> bool {
         | Expr::OutStore32(_, _)
         | Expr::F32DotW(_, _, _)
         | Expr::F32DotA(_, _, _)
+        | Expr::I8DotW(_, _, _)
+        | Expr::I8DotA(_, _, _)
         | Expr::Loop(_, _, _)
         | Expr::WhileBounded(_, _, _) => true,
         Expr::Lit(_) => false,
@@ -506,7 +508,7 @@ fn is_mem2reg_safe(e: &Expr) -> bool {
         Expr::Store(idx, val) => matches!(idx.as_ref(), Expr::Lit(_)) && is_mem2reg_safe(val),
         Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) | Expr::FSqrt(idx) | Expr::FFromI(idx) | Expr::FToI(idx) | Expr::ArenaLoad32(idx) | Expr::WeightLoad32(idx) | Expr::InLoad32(idx) => is_mem2reg_safe(idx),
         Expr::ArenaStore(idx, val) | Expr::ArenaStore8(idx, val) | Expr::ArenaStore32(idx, val) | Expr::OutStore32(idx, val) | Expr::FAdd(idx, val) | Expr::FSub(idx, val) | Expr::FMul(idx, val) | Expr::FDiv(idx, val) | Expr::FLt(idx, val) => is_mem2reg_safe(idx) && is_mem2reg_safe(val),
-        Expr::ArenaDot(a, b, c) | Expr::F32DotW(a, b, c) | Expr::F32DotA(a, b, c) | Expr::Ifz(a, b, c) => {
+        Expr::ArenaDot(a, b, c) | Expr::F32DotW(a, b, c) | Expr::F32DotA(a, b, c) | Expr::I8DotW(a, b, c) | Expr::I8DotA(a, b, c) | Expr::Ifz(a, b, c) => {
             is_mem2reg_safe(a) && is_mem2reg_safe(b) && is_mem2reg_safe(c)
         }
         Expr::Add(a, b)
@@ -580,6 +582,8 @@ fn collect_mem_slots(e: &Expr, counts: &mut [(u64, u32, bool); 256]) {
         | Expr::ArenaDot(a, b, c)
         | Expr::F32DotW(a, b, c)
         | Expr::F32DotA(a, b, c)
+        | Expr::I8DotW(a, b, c)
+        | Expr::I8DotA(a, b, c)
         | Expr::Loop(a, b, c)
         | Expr::WhileBounded(a, b, c) => {
             collect_mem_slots(a, counts);
@@ -2425,6 +2429,48 @@ impl X64Asm {
                 self.restore_live_mask(saved);
                 Ok(())
             }
+            Expr::I8DotW(n, wi, ai) | Expr::I8DotA(n, wi, ai) => {
+                let is_w = matches!(expr, Expr::I8DotW(_, _, _));
+                let saved = self.save_live_mask((SCRATCH_POOL & !free_mask) & !(1 << dst));
+                self.compile_to_reg(n, REG_RAX, SCRATCH_POOL, spill_idx)?;
+                self.emit_spill_reg(REG_RAX, spill_idx);
+                self.compile_to_reg(wi, REG_RAX, SCRATCH_POOL, spill_idx + 1)?;
+                self.emit_spill_reg(REG_RAX, spill_idx + 1);
+                self.compile_to_reg(ai, REG_RAX, SCRATCH_POOL, spill_idx + 2)?;
+                self.buf.extend_from_slice(&[0x49, 0x89, 0xC2]); // mov r10, rax (ai/a2)
+                self.emit_load_rcx(spill_idx); // rcx = n
+                let wi_off = (32 + (spill_idx + 1) * 8 + self.rsp_adjust) as u32;
+                self.buf.extend_from_slice(&[0x4C, 0x8B, 0x8C, 0x24]); // mov r9, [rsp + wi_off]
+                self.emit_u32(wi_off);
+                self.buf.extend_from_slice(&[0x4D, 0x8B, 0x5C, 0x24, 0x20]); // mov r11, [r12 + 32] (arena)
+                self.buf.extend_from_slice(&[0x41, 0x81, 0xE2, 0xFF, 0xFF, 0x7F, 0x00]); // and r10d, 0x7FFFFF
+                if is_w {
+                    self.buf.extend_from_slice(&[0x4D, 0x8B, 0x44, 0x24, 0x28]); // mov r8, [r12 + 40] (weights)
+                    self.buf.extend_from_slice(&[0x4D, 0x01, 0xC1]); // add r9, r8
+                } else {
+                    self.buf.extend_from_slice(&[0x41, 0x81, 0xE1, 0xFF, 0xFF, 0x7F, 0x00]); // and r9d, 0x7FFFFF
+                    self.buf.extend_from_slice(&[0x4D, 0x01, 0xD9]); // add r9, r11
+                }
+                self.buf.extend_from_slice(&[0x4D, 0x01, 0xDA]); // add r10, r11
+                self.buf.extend_from_slice(&[0x45, 0x31, 0xC0]); // xor r8d, r8d (acc: i32)
+                self.buf.extend_from_slice(&[0x48, 0x85, 0xC9]); // test rcx, rcx
+                let skip_loop = self.emit_jcc_placeholder(0x84); // jz done
+                let bloop = self.buf.len();
+                self.buf.extend_from_slice(&[0x41, 0x0F, 0xBE, 0x01]); // movsx eax, byte ptr [r9]
+                self.buf.extend_from_slice(&[0x41, 0x0F, 0xBE, 0x12]); // movsx edx, byte ptr [r10]
+                self.buf.extend_from_slice(&[0x0F, 0xAF, 0xC2]); // imul eax, edx
+                self.buf.extend_from_slice(&[0x41, 0x01, 0xC0]); // add r8d, eax
+                self.buf.extend_from_slice(&[0x49, 0xFF, 0xC1]); // inc r9
+                self.buf.extend_from_slice(&[0x49, 0xFF, 0xC2]); // inc r10
+                self.buf.extend_from_slice(&[0x48, 0xFF, 0xC9]); // dec rcx
+                let jnz_rel = (bloop as isize) - ((self.buf.len() + 2) as isize);
+                self.buf.extend_from_slice(&[0x75, jnz_rel as i8 as u8]);
+                self.patch_rel32(skip_loop);
+                self.buf.extend_from_slice(&[0x49, 0x63, 0xC0]); // movsxd rax, r8d
+                self.emit_mov_rr(dst, REG_RAX);
+                self.restore_live_mask(saved);
+                Ok(())
+            }
             Expr::Lam(_, _, _) => Err("unexpected nested lambda in JIT lowering".to_string()),
         }
     }
@@ -2469,7 +2515,7 @@ fn ast_node_count(e: &Expr) -> usize {
         Expr::Ifz(a, b, c)
         | Expr::Loop(a, b, c)
         | Expr::WhileBounded(a, b, c)
-        | Expr::ArenaDot(a, b, c) | Expr::F32DotW(a, b, c) | Expr::F32DotA(a, b, c) => 1 + ast_node_count(a) + ast_node_count(b) + ast_node_count(c),
+        | Expr::ArenaDot(a, b, c) | Expr::F32DotW(a, b, c) | Expr::F32DotA(a, b, c) | Expr::I8DotW(a, b, c) | Expr::I8DotA(a, b, c) => 1 + ast_node_count(a) + ast_node_count(b) + ast_node_count(c),
         Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::FSqrt(v) | Expr::FFromI(v) | Expr::FToI(v) | Expr::ArenaLoad32(v) | Expr::WeightLoad32(v) | Expr::InLoad32(v) | Expr::Lam(_, _, v) => {
             1 + ast_node_count(v)
         }
@@ -2711,7 +2757,7 @@ fn has_loop_jit(e: &Expr) -> bool {
         | Expr::Store(a, b)
         | Expr::ArenaStore(a, b)
         | Expr::ArenaStore8(a, b) | Expr::FAdd(a, b) | Expr::FSub(a, b) | Expr::FMul(a, b) | Expr::FDiv(a, b) | Expr::FLt(a, b) | Expr::ArenaStore32(a, b) | Expr::OutStore32(a, b) => has_loop_jit(a) || has_loop_jit(b),
-        Expr::Ifz(c, t, f) | Expr::ArenaDot(c, t, f) | Expr::F32DotW(c, t, f) | Expr::F32DotA(c, t, f) => {
+        Expr::Ifz(c, t, f) | Expr::ArenaDot(c, t, f) | Expr::F32DotW(c, t, f) | Expr::F32DotA(c, t, f) | Expr::I8DotW(c, t, f) | Expr::I8DotA(c, t, f) => {
             has_loop_jit(c) || has_loop_jit(t) || has_loop_jit(f)
         }
         Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::FSqrt(v) | Expr::FFromI(v) | Expr::FToI(v) | Expr::ArenaLoad32(v) | Expr::WeightLoad32(v) | Expr::InLoad32(v) | Expr::Lam(_, _, v) => {
@@ -2739,7 +2785,7 @@ fn uses_mem_jit(e: &Expr) -> bool {
         | Expr::App(a, b)
         | Expr::ArenaStore(a, b)
         | Expr::ArenaStore8(a, b) | Expr::FAdd(a, b) | Expr::FSub(a, b) | Expr::FMul(a, b) | Expr::FDiv(a, b) | Expr::FLt(a, b) | Expr::ArenaStore32(a, b) | Expr::OutStore32(a, b) => uses_mem_jit(a) || uses_mem_jit(b),
-        Expr::Ifz(c, t, f) | Expr::Loop(c, t, f) | Expr::WhileBounded(c, t, f) | Expr::ArenaDot(c, t, f) | Expr::F32DotW(c, t, f) | Expr::F32DotA(c, t, f) => {
+        Expr::Ifz(c, t, f) | Expr::Loop(c, t, f) | Expr::WhileBounded(c, t, f) | Expr::ArenaDot(c, t, f) | Expr::F32DotW(c, t, f) | Expr::F32DotA(c, t, f) | Expr::I8DotW(c, t, f) | Expr::I8DotA(c, t, f) => {
             uses_mem_jit(c) || uses_mem_jit(t) || uses_mem_jit(f)
         }
         Expr::Emit(_, v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::FSqrt(v) | Expr::FFromI(v) | Expr::FToI(v) | Expr::ArenaLoad32(v) | Expr::WeightLoad32(v) | Expr::InLoad32(v) | Expr::Lam(_, _, v) => uses_mem_jit(v),
@@ -2749,7 +2795,7 @@ fn uses_mem_jit(e: &Expr) -> bool {
 
 fn uses_arena_jit(e: &Expr) -> bool {
     match e {
-        Expr::ArenaLoad(_) | Expr::ArenaStore(_, _) | Expr::ArenaLoad8(_) | Expr::ArenaStore8(_, _) | Expr::ArenaDot(_, _, _) | Expr::ArenaLoad32(_) | Expr::ArenaStore32(_, _) | Expr::WeightLoad32(_) | Expr::InLoad32(_) | Expr::OutStore32(_, _) | Expr::F32DotW(_, _, _) | Expr::F32DotA(_, _, _) => true,
+        Expr::ArenaLoad(_) | Expr::ArenaStore(_, _) | Expr::ArenaLoad8(_) | Expr::ArenaStore8(_, _) | Expr::ArenaDot(_, _, _) | Expr::ArenaLoad32(_) | Expr::ArenaStore32(_, _) | Expr::WeightLoad32(_) | Expr::InLoad32(_) | Expr::OutStore32(_, _) | Expr::F32DotW(_, _, _) | Expr::F32DotA(_, _, _) | Expr::I8DotW(_, _, _) | Expr::I8DotA(_, _, _) => true,
         Expr::Add(a, b)
         | Expr::Sub(a, b)
         | Expr::Mul(a, b)
@@ -2788,7 +2834,7 @@ fn uses_var_jit(e: &Expr) -> bool {
         | Expr::Store(a, b)
         | Expr::ArenaStore(a, b)
         | Expr::ArenaStore8(a, b) | Expr::FAdd(a, b) | Expr::FSub(a, b) | Expr::FMul(a, b) | Expr::FDiv(a, b) | Expr::FLt(a, b) | Expr::ArenaStore32(a, b) | Expr::OutStore32(a, b) => uses_var_jit(a) || uses_var_jit(b),
-        Expr::Ifz(c, t, f) | Expr::Loop(c, t, f) | Expr::WhileBounded(c, t, f) | Expr::ArenaDot(c, t, f) | Expr::F32DotW(c, t, f) | Expr::F32DotA(c, t, f) => {
+        Expr::Ifz(c, t, f) | Expr::Loop(c, t, f) | Expr::WhileBounded(c, t, f) | Expr::ArenaDot(c, t, f) | Expr::F32DotW(c, t, f) | Expr::F32DotA(c, t, f) | Expr::I8DotW(c, t, f) | Expr::I8DotA(c, t, f) => {
             uses_var_jit(c) || uses_var_jit(t) || uses_var_jit(f)
         }
         Expr::Emit(_, v) | Expr::Load(v) | Expr::ArenaLoad(v) | Expr::ArenaLoad8(v) | Expr::FSqrt(v) | Expr::FFromI(v) | Expr::FToI(v) | Expr::ArenaLoad32(v) | Expr::WeightLoad32(v) | Expr::InLoad32(v) | Expr::Lam(_, _, v) => {

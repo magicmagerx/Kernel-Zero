@@ -847,7 +847,9 @@ impl SsaBuilder {
             | Expr::InLoad32(_)
             | Expr::OutStore32(_, _)
             | Expr::F32DotW(_, _, _)
-            | Expr::F32DotA(_, _, _) => Err("FP32/DSP ops use tree/NEON backend".to_string()),
+            | Expr::F32DotA(_, _, _)
+            | Expr::I8DotW(_, _, _)
+            | Expr::I8DotA(_, _, _) => Err("FP32/DSP ops use tree/NEON backend".to_string()),
         }
     }
 }
@@ -880,6 +882,8 @@ fn is_ssa_mem2reg_safe(e: &Expr) -> bool {
         Expr::ArenaDot(a, b, c)
         | Expr::F32DotW(a, b, c)
         | Expr::F32DotA(a, b, c)
+        | Expr::I8DotW(a, b, c)
+        | Expr::I8DotA(a, b, c)
         | Expr::Ifz(a, b, c) => {
             is_ssa_mem2reg_safe(a) && is_ssa_mem2reg_safe(b) && is_ssa_mem2reg_safe(c)
         }
@@ -948,6 +952,8 @@ fn collect_const_mem_slots(e: &Expr) -> Vec<(u32, bool)> {
             | Expr::ArenaDot(a, b, c)
             | Expr::F32DotW(a, b, c)
             | Expr::F32DotA(a, b, c)
+            | Expr::I8DotW(a, b, c)
+            | Expr::I8DotA(a, b, c)
             | Expr::Loop(a, b, c)
             | Expr::WhileBounded(a, b, c) => {
                 go(a, map);

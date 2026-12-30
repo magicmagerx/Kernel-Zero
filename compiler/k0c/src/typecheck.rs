@@ -141,7 +141,11 @@ pub fn typecheck(gamma: &mut Vec<Ty>, expr: &Expr) -> Option<(Eff, Ty)> {
                 None
             }
         }
-        Expr::ArenaDot(n, wb, xb) | Expr::F32DotW(n, wb, xb) | Expr::F32DotA(n, wb, xb) => {
+        Expr::ArenaDot(n, wb, xb)
+        | Expr::F32DotW(n, wb, xb)
+        | Expr::F32DotA(n, wb, xb)
+        | Expr::I8DotW(n, wb, xb)
+        | Expr::I8DotA(n, wb, xb) => {
             let (e1, t1) = typecheck(gamma, n)?;
             let (e2, t2) = typecheck(gamma, wb)?;
             let (e3, t3) = typecheck(gamma, xb)?;

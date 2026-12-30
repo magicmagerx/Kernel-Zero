@@ -61,6 +61,8 @@ pub fn shift_up(d: u64, c: u64, expr: &Expr) -> Expr {
         Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(shift_up(d, c, i)), Box::new(shift_up(d, c, v))),
         Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(shift_up(d, c, n)), Box::new(shift_up(d, c, wi)), Box::new(shift_up(d, c, ai))),
         Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(shift_up(d, c, n)), Box::new(shift_up(d, c, a1)), Box::new(shift_up(d, c, a2))),
+        Expr::I8DotW(n, wi, ai) => Expr::I8DotW(Box::new(shift_up(d, c, n)), Box::new(shift_up(d, c, wi)), Box::new(shift_up(d, c, ai))),
+        Expr::I8DotA(n, a1, a2) => Expr::I8DotA(Box::new(shift_up(d, c, n)), Box::new(shift_up(d, c, a1)), Box::new(shift_up(d, c, a2))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(shift_up(d, c, n)),
             Box::new(shift_up(d, c, wb)),
@@ -142,6 +144,8 @@ pub fn subst(k: u64, s: &Expr, expr: &Expr) -> Expr {
         Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(subst(k, s, i)), Box::new(subst(k, s, v))),
         Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(subst(k, s, n)), Box::new(subst(k, s, wi)), Box::new(subst(k, s, ai))),
         Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(subst(k, s, n)), Box::new(subst(k, s, a1)), Box::new(subst(k, s, a2))),
+        Expr::I8DotW(n, wi, ai) => Expr::I8DotW(Box::new(subst(k, s, n)), Box::new(subst(k, s, wi)), Box::new(subst(k, s, ai))),
+        Expr::I8DotA(n, a1, a2) => Expr::I8DotA(Box::new(subst(k, s, n)), Box::new(subst(k, s, a1)), Box::new(subst(k, s, a2))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(subst(k, s, n)),
             Box::new(subst(k, s, wb)),
@@ -227,7 +231,9 @@ fn ast_size(e: &Expr) -> usize {
         | Expr::WhileBounded(a, b, c)
         | Expr::ArenaDot(a, b, c)
         | Expr::F32DotW(a, b, c)
-        | Expr::F32DotA(a, b, c) => 1 + ast_size(a) + ast_size(b) + ast_size(c),
+        | Expr::F32DotA(a, b, c)
+        | Expr::I8DotW(a, b, c)
+        | Expr::I8DotA(a, b, c) => 1 + ast_size(a) + ast_size(b) + ast_size(c),
         Expr::Lam(_, _, b)
         | Expr::Emit(_, b)
         | Expr::Load(b)
@@ -409,6 +415,8 @@ fn optimize_core(expr: &Expr) -> Expr {
         Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(optimize_core(i)), Box::new(optimize_core(v))),
         Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(optimize_core(n)), Box::new(optimize_core(wi)), Box::new(optimize_core(ai))),
         Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(optimize_core(n)), Box::new(optimize_core(a1)), Box::new(optimize_core(a2))),
+        Expr::I8DotW(n, wi, ai) => Expr::I8DotW(Box::new(optimize_core(n)), Box::new(optimize_core(wi)), Box::new(optimize_core(ai))),
+        Expr::I8DotA(n, a1, a2) => Expr::I8DotA(Box::new(optimize_core(n)), Box::new(optimize_core(a1)), Box::new(optimize_core(a2))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(optimize_core(n)),
             Box::new(optimize_core(wb)),
@@ -567,6 +575,8 @@ fn replace_at_depth0(e: &Expr, target: &Expr, repl: &Expr) -> Expr {
         Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(replace_at_depth0(i, target, repl)), Box::new(replace_at_depth0(v, target, repl))),
         Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(replace_at_depth0(n, target, repl)), Box::new(replace_at_depth0(wi, target, repl)), Box::new(replace_at_depth0(ai, target, repl))),
         Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(replace_at_depth0(n, target, repl)), Box::new(replace_at_depth0(a1, target, repl)), Box::new(replace_at_depth0(a2, target, repl))),
+        Expr::I8DotW(n, wi, ai) => Expr::I8DotW(Box::new(replace_at_depth0(n, target, repl)), Box::new(replace_at_depth0(wi, target, repl)), Box::new(replace_at_depth0(ai, target, repl))),
+        Expr::I8DotA(n, a1, a2) => Expr::I8DotA(Box::new(replace_at_depth0(n, target, repl)), Box::new(replace_at_depth0(a1, target, repl)), Box::new(replace_at_depth0(a2, target, repl))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(replace_at_depth0(n, target, repl)),
             Box::new(replace_at_depth0(wb, target, repl)),
@@ -662,6 +672,8 @@ fn licm_pass(expr: &Expr) -> Expr {
         Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(licm_pass(i)), Box::new(licm_pass(v))),
         Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(licm_pass(n)), Box::new(licm_pass(wi)), Box::new(licm_pass(ai))),
         Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(licm_pass(n)), Box::new(licm_pass(a1)), Box::new(licm_pass(a2))),
+        Expr::I8DotW(n, wi, ai) => Expr::I8DotW(Box::new(licm_pass(n)), Box::new(licm_pass(wi)), Box::new(licm_pass(ai))),
+        Expr::I8DotA(n, a1, a2) => Expr::I8DotA(Box::new(licm_pass(n)), Box::new(licm_pass(a1)), Box::new(licm_pass(a2))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(licm_pass(n)),
             Box::new(licm_pass(wb)),

@@ -251,6 +251,18 @@ fn encode_expr_into(expr: &Expr, out: &mut Vec<u8>) {
             encode_expr_into(a1, out);
             encode_expr_into(a2, out);
         }
+        Expr::I8DotW(n, wi, ai) => {
+            out.push(40);
+            encode_expr_into(n, out);
+            encode_expr_into(wi, out);
+            encode_expr_into(ai, out);
+        }
+        Expr::I8DotA(n, a1, a2) => {
+            out.push(41);
+            encode_expr_into(n, out);
+            encode_expr_into(a1, out);
+            encode_expr_into(a2, out);
+        }
     }
 }
 
@@ -379,6 +391,18 @@ fn decode_expr_at(bytes: &[u8], pos: &mut usize) -> Result<Expr, String> {
             let a1 = decode_expr_at(bytes, pos)?;
             let a2 = decode_expr_at(bytes, pos)?;
             Ok(Expr::F32DotA(Box::new(n), Box::new(a1), Box::new(a2)))
+        }
+        40 => {
+            let n = decode_expr_at(bytes, pos)?;
+            let wi = decode_expr_at(bytes, pos)?;
+            let ai = decode_expr_at(bytes, pos)?;
+            Ok(Expr::I8DotW(Box::new(n), Box::new(wi), Box::new(ai)))
+        }
+        41 => {
+            let n = decode_expr_at(bytes, pos)?;
+            let a1 = decode_expr_at(bytes, pos)?;
+            let a2 = decode_expr_at(bytes, pos)?;
+            Ok(Expr::I8DotA(Box::new(n), Box::new(a1), Box::new(a2)))
         }
         19 => {
             let n = decode_expr_at(bytes, pos)?;

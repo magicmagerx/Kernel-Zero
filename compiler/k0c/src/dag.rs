@@ -33,6 +33,8 @@ fn collect_channels(expr: &Expr, in_mask: &mut u64, out_mask: &mut u64) -> Resul
         | Expr::ArenaDot(c, t, f)
         | Expr::F32DotW(c, t, f)
         | Expr::F32DotA(c, t, f)
+        | Expr::I8DotW(c, t, f)
+        | Expr::I8DotA(c, t, f)
         | Expr::WhileBounded(c, t, f) => {
             collect_channels(c, in_mask, out_mask)?;
             collect_channels(t, in_mask, out_mask)?;

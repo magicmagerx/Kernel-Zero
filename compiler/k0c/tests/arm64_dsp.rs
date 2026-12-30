@@ -269,3 +269,165 @@ fn elf64_arm64_obj_format_and_symbol_export() {
     assert!(emit_arm64_elf64_obj(&expr, "").is_err());
     assert!(emit_arm64_elf64_obj(&expr, "bad-name").is_err());
 }
+
+#[test]
+fn neon_i8dot_w_and_i8dot_a_parity() {
+    std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+    let lengths = [0usize, 1, 7, 15, 16, 17, 32, 65];
+    for &n in &lengths {
+        // Pack signed i8 values covering -128..127 into u32 words (for weights) and arena bytes (for activations).
+        let mut w_i8 = vec![0i8; (n + 15) & !15];
+        let mut a_i8 = vec![0i8; (n + 15) & !15];
+        for i in 0..n {
+            w_i8[i] = match i % 5 {
+                0 => -128i8,
+                1 => 127i8,
+                2 => -7i8,
+                3 => 3i8,
+                _ => ((i as i32 * 13) % 127) as i8,
+            };
+            a_i8[i] = match i % 4 {
+                0 => 127i8,
+                1 => -128i8,
+                2 => 5i8,
+                _ => -((i as i32 * 7) % 100) as i8,
+            };
+        }
+        let expected: i64 = (0..n)
+            .map(|i| (w_i8[i] as i32).wrapping_mul(a_i8[i] as i32))
+            .fold(0i32, |acc, x| acc.wrapping_add(x)) as i64;
+        let expected_u64 = expected as u64;
+
+        let n_words = ((w_i8.len() + 3) / 4).max(1);
+        let mut w_f32 = vec![0.0f32; n_words];
+        for i in 0..n_words {
+            let mut b = [0u8; 4];
+            for k in 0..4 {
+                if i * 4 + k < w_i8.len() {
+                    b[k] = w_i8[i * 4 + k] as u8;
+                }
+            }
+            w_f32[i] = f32::from_bits(u32::from_le_bytes(b));
+        }
+
+        // Write activation bytes into arena[0..n] and second copy at arena[128..128+n]
+        let mut store_prefix = String::new();
+        for i in 0..n {
+            store_prefix.push_str(&format!("+ * #0 S #{} #{} ", i, a_i8[i] as u8));
+            store_prefix.push_str(&format!("+ * #0 S #{} #{} ", 128 + i, w_i8[i] as u8));
+        }
+        let src_w = format!("{store_prefix}ID #{n} #0 #0");
+        let src_a = format!("{store_prefix}IA #{n} #128 #0");
+
+        let (v_vm, v_x64, v_arm, _, _, _) = run_all_three(&src_w, &w_f32, &[], 1);
+        assert_eq!(v_vm, expected_u64, "i8dot_w VM mismatch for n={n}");
+        assert_eq!(v_x64, expected_u64, "i8dot_w x86-64 mismatch for n={n}");
+        assert_eq!(v_arm, expected_u64, "i8dot_w ARM64 Sim mismatch for n={n}");
+
+        let (v_vm, v_x64, v_arm, _, _, _) = run_all_three(&src_a, &w_f32, &[], 1);
+        assert_eq!(v_vm, expected_u64, "i8dot_a VM mismatch for n={n}");
+        assert_eq!(v_x64, expected_u64, "i8dot_a x86-64 mismatch for n={n}");
+        assert_eq!(v_arm, expected_u64, "i8dot_a ARM64 Sim mismatch for n={n}");
+    }
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+#[test]
+fn zero_libm_fp32_activations_and_softmax_parity() {
+    // Pure zero-libm K0 activation library (Padé rationals / range-reduced polynomials)
+    let lib_hdr = r#"
+fn f_neg(x) = F- f32#0.0 x
+fn f_clamp(x, lo, hi) = ? F< x lo ? F< hi x x hi lo
+fn fast_tanh(x) = let xc = f_clamp(x, f32#-4.5, f32#4.5); let h = F* f32#0.5 xc; let h2 = F* h h; let h4 = F* h2 h2; let t = F/ F* h F+ f32#945.0 F+ F* f32#105.0 h2 h4 F+ f32#945.0 F+ F* f32#420.0 h2 F* f32#15.0 h4; F/ F* f32#2.0 t F+ f32#1.0 F* t t
+fn fast_sigmoid(x) = F* f32#0.5 F+ f32#1.0 fast_tanh(F* f32#0.5 x)
+fn fast_silu(x) = F* x fast_sigmoid(x)
+fn fast_exp(x) = let xc = f_clamp(x, f32#-6.0, f32#6.0); let u = F* xc f32#0.125; let p1 = F+ f32#1.0 F+ u F* F* u u f32#0.5; let p2 = F* p1 p1; let p4 = F* p2 p2; F* p4 p4
+fn fast_log1p(x) = let t = F/ x F+ f32#2.0 x; let t2 = F* t t; F* f32#2.0 F* t F+ f32#1.0 F* t2 F+ f32#0.33333334 F* t2 f32#0.2
+"#;
+
+    let inputs = [-4.0f32, -2.0, -0.5, 0.0, 0.5, 2.0, 4.0];
+    let mut out_max_err_tanh = 0.0f32;
+    let mut out_max_err_sig = 0.0f32;
+    let mut out_max_err_silu = 0.0f32;
+
+    for &x in &inputs {
+        let src = format!(
+            "{lib_hdr}\n\
+            let _0 = outstore32 #0 fast_tanh(inload32 #0);\n\
+            let _1 = outstore32 #1 fast_sigmoid(inload32 #0);\n\
+            let _2 = outstore32 #2 fast_silu(inload32 #0);\n\
+            #0"
+        );
+        let (_, _, _, out_vm, out_x64, out_arm) = run_all_three(&src, &[], &[x], 3);
+        for k in 0..3 {
+            assert_eq!(out_vm[k].to_bits(), out_x64[k].to_bits(), "VM != x64 act[{k}] x={x}");
+            assert_eq!(out_vm[k].to_bits(), out_arm[k].to_bits(), "VM != ARM64 act[{k}] x={x}");
+        }
+        let ref_tanh = x.tanh();
+        let ref_sig = 1.0 / (1.0 + (-x).exp());
+        let ref_silu = x * ref_sig;
+        out_max_err_tanh = out_max_err_tanh.max((out_vm[0] - ref_tanh).abs());
+        out_max_err_sig = out_max_err_sig.max((out_vm[1] - ref_sig).abs());
+        out_max_err_silu = out_max_err_silu.max((out_vm[2] - ref_silu).abs());
+    }
+    assert!(out_max_err_tanh <= 2e-3, "tanh err too high: {out_max_err_tanh}");
+    assert!(out_max_err_sig <= 2e-3, "sigmoid err too high: {out_max_err_sig}");
+    assert!(out_max_err_silu <= 5e-3, "silu err too high: {out_max_err_silu}");
+
+    // Verify fast_log1p on [-0.25, 0.0, 0.25, 0.5]
+    for &x in &[-0.25f32, 0.0, 0.25, 0.5] {
+        let src = format!("{lib_hdr}\nlet _0 = outstore32 #0 fast_log1p(inload32 #0); #0");
+        let (_, _, _, out_vm, out_x64, out_arm) = run_all_three(&src, &[], &[x], 1);
+        assert_eq!(out_vm[0].to_bits(), out_x64[0].to_bits());
+        assert_eq!(out_vm[0].to_bits(), out_arm[0].to_bits());
+        let err = (out_vm[0] - x.ln_1p()).abs();
+        assert!(err <= 1e-3, "log1p({x}) err={err} got={} ref={}", out_vm[0], x.ln_1p());
+    }
+
+    // Verify softmax on 4-element FP32 input slice
+    let logits = [0.2f32, 1.1, -0.4, 0.7];
+    let sm_src = format!(
+        "{lib_hdr}\n\
+        let e0 = fast_exp(inload32 #0);\n\
+        let e1 = fast_exp(inload32 #1);\n\
+        let e2 = fast_exp(inload32 #2);\n\
+        let e3 = fast_exp(inload32 #3);\n\
+        let s = F+ F+ e0 e1 F+ e2 e3;\n\
+        let _0 = outstore32 #0 F/ e0 s;\n\
+        let _1 = outstore32 #1 F/ e1 s;\n\
+        let _2 = outstore32 #2 F/ e2 s;\n\
+        let _3 = outstore32 #3 F/ e3 s;\n\
+        #0"
+    );
+    let (_, _, _, out_vm, out_x64, out_arm) = run_all_three(&sm_src, &[], &logits, 4);
+    for k in 0..4 {
+        assert_eq!(out_vm[k].to_bits(), out_x64[k].to_bits());
+        assert_eq!(out_vm[k].to_bits(), out_arm[k].to_bits());
+    }
+    let sum: f32 = out_vm.iter().sum();
+    assert!((sum - 1.0).abs() <= 1e-5, "softmax sum={sum}");
+}
+
+#[test]
+fn elf64_combined_fp32_i8_activation_obj() {
+    let src = r#"
+fn fast_tanh(x) = let x2 = F* x x; F/ F* x F+ f32#27.0 x2 F+ f32#27.0 F* f32#9.0 x2
+fn fast_sigmoid(x) = F* f32#0.5 F+ f32#1.0 fast_tanh(F* f32#0.5 x)
+let fdot = f32dot_w #8 #0 #0;
+let idot = i8dot_w #16 #0 #64;
+let scaled = F+ fdot F* f32#0.001 FI idot;
+let _o = outstore32 #0 fast_sigmoid(scaled);
+#0
+"#;
+    let expr = parse_and_check(src);
+    let elf = emit_arm64_elf64_obj(&expr, "kern0_step").expect("ELF emit failed");
+    assert_eq!(&elf[0..4], b"\x7FELF");
+    assert_eq!(u16::from_le_bytes([elf[18], elf[19]]), 183, "EM_AARCH64");
+    assert!(elf.windows(10).any(|w| w == b"kern0_step"));
+    assert!(elf.windows(15).any(|w| w == b".note.GNU-stack"));
+}

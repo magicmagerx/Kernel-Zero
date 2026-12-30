@@ -95,6 +95,8 @@ pub enum Expr {
     OutStore32(Box<Expr>, Box<Expr>),
     F32DotW(Box<Expr>, Box<Expr>, Box<Expr>),
     F32DotA(Box<Expr>, Box<Expr>, Box<Expr>),
+    I8DotW(Box<Expr>, Box<Expr>, Box<Expr>),
+    I8DotA(Box<Expr>, Box<Expr>, Box<Expr>),
 }
 
 impl Expr {
@@ -149,6 +151,12 @@ impl Expr {
             }
             Expr::F32DotA(n, a1, a2) => {
                 format!("FA {} {} {}", n.to_compact(), a1.to_compact(), a2.to_compact())
+            }
+            Expr::I8DotW(n, wi, ai) => {
+                format!("ID {} {} {}", n.to_compact(), wi.to_compact(), ai.to_compact())
+            }
+            Expr::I8DotA(n, a1, a2) => {
+                format!("IA {} {} {}", n.to_compact(), a1.to_compact(), a2.to_compact())
             }
         }
     }

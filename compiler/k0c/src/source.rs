@@ -632,6 +632,8 @@ impl<'a> SugarDesugarer<'a> {
         let fp_aliases_3: &[(&str, &str, Eff)] = &[
             ("f32dot_w", "FD", Eff::State),
             ("f32dot_a", "FA", Eff::State),
+            ("i8dot_w", "ID", Eff::State),
+            ("i8dot_a", "IA", Eff::State),
         ];
         for &(kw, core_op, base_eff) in fp_aliases_3 {
             if self.rest().starts_with(kw) {
@@ -822,6 +824,8 @@ fn desugar_surface_sugar(src: &str, lib: &LibPack) -> Result<String, String> {
         && !src.contains("outstore32 ")
         && !src.contains("f32dot_w ")
         && !src.contains("f32dot_a ")
+        && !src.contains("i8dot_w ")
+        && !src.contains("i8dot_a ")
     {
         return Ok(src.to_string());
     }

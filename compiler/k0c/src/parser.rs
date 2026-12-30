@@ -412,6 +412,24 @@ impl<'a> Parser<'a> {
                     other => Err(format!("unexpected FP32/DSP token 'F{other}' at byte {}", self.pos)),
                 }
             }
+            'I' => {
+                let sub = self.next_char()?;
+                match sub {
+                    'D' => {
+                        let n = self.parse_expr()?;
+                        let wi = self.parse_expr()?;
+                        let ai = self.parse_expr()?;
+                        Ok(Expr::I8DotW(Box::new(n), Box::new(wi), Box::new(ai)))
+                    }
+                    'A' => {
+                        let n = self.parse_expr()?;
+                        let a1 = self.parse_expr()?;
+                        let a2 = self.parse_expr()?;
+                        Ok(Expr::I8DotA(Box::new(n), Box::new(a1), Box::new(a2)))
+                    }
+                    other => Err(format!("unexpected INT8/DSP token 'I{other}' at byte {}", self.pos)),
+                }
+            }
             '%' => {
                 let prefix = self.parse_hex_prefix()?;
                 let lib = self

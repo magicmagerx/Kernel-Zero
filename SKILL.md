@@ -1,9 +1,9 @@
 ---
 name: kern0
-description: Write, verify, benchmark, and compile Kern0 (K0 v4.0.0) bare-metal programs to native x86-64/ARM64 machine code and standalone Windows PE32+ executables (fixed-point self-hosted).
+description: Write, verify, benchmark, and compile Kern0 (K0 v4.1.0) bare-metal programs to native x86-64/ARM64 machine code, ELF64 aarch64 .o objects, and standalone Windows PE32+ executables (fixed-point self-hosted).
 ---
 
-# Kern0 (`K0 v4.0.0`) — Agent Coding Guide
+# Kern0 (`K0 v4.1.0`) — Agent Coding Guide
 
 Kern0 is a zero-dependency, AI-to-AI bare-metal language that compiles directly to x86-64 (AVX2 SSA JIT) and ARM64 (`aarch64`) machine code with strict effect sandboxing (`Pure < State < Agent`) and bit-exact `VM == x86-64 SSA == Tree == ARM64` parity.
 
@@ -51,6 +51,21 @@ Kern0 is a zero-dependency, AI-to-AI bare-metal language that compiles directly 
   - `tool_id = 18` (CLI Args Read): `(18 << 48) | (max_len << 16) | buf_word`
   - `tool_id = 19` (Stdout Write): `(19 << 48) | (len << 16) | buf_word`
   - Response word (`~11`): `status = resp >> 56` (`0` = OK, `1` = IO err, `3` = Permission denied), `bytes = resp & 0xFF_FFFF_FFFF`.
+
+- **FP32 / INT8 NEON DSP & Android `arm64-v8a` ELF64 `.o` (`v4.1.0`):**
+  - Emit a relocatable ELF64 `aarch64` object (`.note.GNU-stack`, zero relocations):
+    - `k0 emit-obj kernel.k0 -o kernel.o [--symbol kern0_step]`
+  - AAPCS64 C-ABI contract:
+    - `void kern0_step(void *state, const void *weights, const float *in, float *out);`
+    - `state` is the caller-allocated 8 MB `alignas(64)` arena; `weights` is read-only external storage.
+  - Core-K0 FP32 literals: `f32#<float>` (e.g. `f32#0.5`, `f32#-3.0`).
+  - FP32 scalar/memory ops: `F+`/`fadd`, `F-`/`fsub`, `F*`/`fmul`, `F/`/`fdiv`, `FQ`/`fsqrt`, `F<`/`flt`, `FI`/`f32_from_u64`, `FU`/`u64_from_f32`, `FL`/`load32`, `FS`/`store32`, `FW`/`wload32`, `FN`/`inload32`, `FO`/`outstore32`.
+  - 4-wide FP32 NEON `FMLA` dot products (0-ULP `VM == x86-64 == ARM64 Sim`):
+    - `FD`/`f32dot_w <n> <w_f32_idx> <a_f32_idx>` (wire tag 38)
+    - `FA`/`f32dot_a <n> <a1_f32_idx> <a2_f32_idx>` (wire tag 39)
+  - ARMv8.2-A INT8 NEON `SDOT` dot products (`i8 × i8 -> i32`, sign-extended to `i64` in `u64`):
+    - `ID`/`i8dot_w <n> <w_byte_off> <a_byte_off>` (wire tag 40)
+    - `IA`/`i8dot_a <n> <a1_byte_off> <a2_byte_off>` (wire tag 41)
 
 ## Design Invariants
 

@@ -365,6 +365,16 @@ impl Arm64SimState {
                 let rn = ((w >> 5) & 31) as usize;
                 let rd = (w & 31) as usize;
                 self.set_reg(rd, self.get_reg(rn) & 0x7F_FFFF);
+            } else if (w & 0xFFFF_FC00) == 0x9240_0C00 {
+                // AND Xd, Xn, #15
+                let rn = ((w >> 5) & 31) as usize;
+                let rd = (w & 31) as usize;
+                self.set_reg(rd, self.get_reg(rn) & 15);
+            } else if (w & 0xFFFF_FC00) == 0xD344_FC00 {
+                // LSR Xd, Xn, #4
+                let rn = ((w >> 5) & 31) as usize;
+                let rd = (w & 31) as usize;
+                self.set_reg(rd, self.get_reg(rn) >> 4);
             } else if (w & 0xFFE0_FC00) == 0xAA00_0000 {
                 // ORR reg (includes MOV when rn==31)
                 let rm = ((w >> 16) & 31) as usize;
@@ -621,6 +631,47 @@ impl Arm64SimState {
                 for lane in 0..4 {
                     self.v[0][lane] = self.v[1][lane].mul_add(self.v[2][lane], self.v[0][lane]);
                 }
+            } else if w == 0x4E82_9420 {
+                // ARMv8.2-A SDOT v0.4s, v1.16b, v2.16b
+                for lane in 0..4 {
+                    let mut acc = self.v[0][lane].to_bits() as i32;
+                    for k in 0..4 {
+                        let bidx = lane * 4 + k;
+                        let w1 = self.v[1][lane].to_bits().to_le_bytes()[k] as i8 as i32;
+                        let w2 = self.v[2][lane].to_bits().to_le_bytes()[k] as i8 as i32;
+                        let _ = bidx;
+                        acc = acc.wrapping_add(w1.wrapping_mul(w2));
+                    }
+                    self.v[0][lane] = f32::from_bits(acc as u32);
+                }
+            } else if w == 0x4EB1_B800 {
+                // ADDV s0, v0.4s (integer lane sum stored as u32 bits in v[0][0])
+                let mut sum = 0i32;
+                for lane in 0..4 {
+                    sum = sum.wrapping_add(self.v[0][lane].to_bits() as i32);
+                }
+                self.v[0][0] = f32::from_bits(sum as u32);
+            } else if w == 0x1E26_0008 {
+                // FMOV w8, s0
+                self.set_reg(8, self.v[0][0].to_bits() as u64);
+            } else if w == 0x9340_7D00 {
+                // SXTW x0, w8
+                let val = self.get_reg(8) as i32 as i64 as u64;
+                self.set_reg(0, val);
+            } else if w == 0x3880_152C || w == 0x3880_154D {
+                // LDRSB w12, [x9], #1  /  LDRSB w13, [x10], #1
+                let rn = ((w >> 5) & 31) as usize;
+                let rt = (w & 31) as usize;
+                let addr = self.get_reg(rn);
+                let byte = unsafe { *(addr as *const u8) } as i8 as i32 as u32 as u64;
+                self.set_reg(rt, byte);
+                self.set_reg(rn, addr + 1);
+            } else if w == 0x1B0D_2188 {
+                // MADD w8, w12, w13, w8
+                let a = self.get_reg(12) as i32;
+                let b = self.get_reg(13) as i32;
+                let c = self.get_reg(8) as i32;
+                self.set_reg(8, c.wrapping_add(a.wrapping_mul(b)) as u32 as u64);
             } else if w == 0x6E20_D400 {
                 // FADDP v0.4s, v0.4s, v0.4s
                 let s01 = self.v[0][0] + self.v[0][1];

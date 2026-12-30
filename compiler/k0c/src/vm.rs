@@ -47,6 +47,8 @@ pub enum Instr {
     OutStore32,
     F32DotW,
     F32DotA,
+    I8DotW,
+    I8DotA,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +106,8 @@ impl PartialEq for Instr {
             (Instr::OutStore32, Instr::OutStore32) => true,
             (Instr::F32DotW, Instr::F32DotW) => true,
             (Instr::F32DotA, Instr::F32DotA) => true,
+            (Instr::I8DotW, Instr::I8DotW) => true,
+            (Instr::I8DotA, Instr::I8DotA) => true,
             _ => false,
         }
     }
@@ -323,6 +327,20 @@ pub fn compile(expr: &Expr) -> Vec<Instr> {
             out.extend(compile(a1));
             out.extend(compile(a2));
             out.push(Instr::F32DotA);
+            out
+        }
+        Expr::I8DotW(n, wi, ai) => {
+            let mut out = compile(n);
+            out.extend(compile(wi));
+            out.extend(compile(ai));
+            out.push(Instr::I8DotW);
+            out
+        }
+        Expr::I8DotA(n, a1, a2) => {
+            let mut out = compile(n);
+            out.extend(compile(a1));
+            out.extend(compile(a2));
+            out.push(Instr::I8DotA);
             out
         }
     }
@@ -870,6 +888,59 @@ fn vm_exec(
                     sum = v1.mul_add(v2, sum);
                 }
                 stk.push(Val::Nat(sum.to_bits() as u64));
+                pc += 1;
+            }
+            Instr::I8DotW => {
+                let ai = match stk.pop()? { Val::Nat(x) => x as usize, _ => return None };
+                let wi = match stk.pop()? { Val::Nat(w) => w as usize, _ => return None };
+                let n = match stk.pop()? { Val::Nat(k) => k as usize, _ => return None };
+                let cost = n.max(1) as u64;
+                *fuel = match fuel.checked_sub(cost) {
+                    Some(rem) => rem,
+                    None => {
+                        *fuel = 0;
+                        *fuel_exhausted = true;
+                        return None;
+                    }
+                };
+                let mut acc = 0i32;
+                let wbytes: &[u8] = unsafe {
+                    std::slice::from_raw_parts(weights.as_ptr() as *const u8, weights.len() * 4)
+                };
+                for k in 0..n {
+                    let wv = wbytes.get(wi + k).copied().unwrap_or(0) as i8 as i32;
+                    let bidx = (ai + k) & 0x7F_FFFF;
+                    let widx = (bidx >> 3) & (ARENA_LEN - 1);
+                    let ab = ((arena[widx] >> ((bidx & 7) * 8)) & 0xFF) as u8 as i8 as i32;
+                    acc = acc.wrapping_add(wv.wrapping_mul(ab));
+                }
+                stk.push(Val::Nat(acc as i64 as u64));
+                pc += 1;
+            }
+            Instr::I8DotA => {
+                let a2 = match stk.pop()? { Val::Nat(x) => x as usize, _ => return None };
+                let a1 = match stk.pop()? { Val::Nat(w) => w as usize, _ => return None };
+                let n = match stk.pop()? { Val::Nat(k) => k as usize, _ => return None };
+                let cost = n.max(1) as u64;
+                *fuel = match fuel.checked_sub(cost) {
+                    Some(rem) => rem,
+                    None => {
+                        *fuel = 0;
+                        *fuel_exhausted = true;
+                        return None;
+                    }
+                };
+                let mut acc = 0i32;
+                for k in 0..n {
+                    let bi1 = (a1 + k) & 0x7F_FFFF;
+                    let wi1 = (bi1 >> 3) & (ARENA_LEN - 1);
+                    let v1 = ((arena[wi1] >> ((bi1 & 7) * 8)) & 0xFF) as u8 as i8 as i32;
+                    let bi2 = (a2 + k) & 0x7F_FFFF;
+                    let wi2 = (bi2 >> 3) & (ARENA_LEN - 1);
+                    let v2 = ((arena[wi2] >> ((bi2 & 7) * 8)) & 0xFF) as u8 as i8 as i32;
+                    acc = acc.wrapping_add(v1.wrapping_mul(v2));
+                }
+                stk.push(Val::Nat(acc as i64 as u64));
                 pc += 1;
             }
         }

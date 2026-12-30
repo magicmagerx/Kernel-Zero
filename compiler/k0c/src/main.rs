@@ -1846,7 +1846,9 @@ fn expr_uses_arena(expr: &Expr) -> bool {
         | Expr::ArenaLoad32(_)
         | Expr::ArenaStore32(_, _)
         | Expr::F32DotW(_, _, _)
-        | Expr::F32DotA(_, _, _) => true,
+        | Expr::F32DotA(_, _, _)
+        | Expr::I8DotW(_, _, _)
+        | Expr::I8DotA(_, _, _) => true,
         Expr::Var(_) | Expr::Lit(_) | Expr::Recv(_) => false,
         Expr::Emit(_, e)
         | Expr::Load(e)

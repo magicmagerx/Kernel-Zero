@@ -41,7 +41,11 @@ fn arm64_max_spill_depth(expr: &Expr) -> usize {
         Expr::Loop(n, init, body) | Expr::WhileBounded(n, init, body) => arm64_max_spill_depth(n)
             .max(1 + arm64_max_spill_depth(init))
             .max(2 + arm64_max_spill_depth(body)),
-        Expr::ArenaDot(n, wb, xb) | Expr::F32DotW(n, wb, xb) | Expr::F32DotA(n, wb, xb) => arm64_max_spill_depth(n)
+        Expr::ArenaDot(n, wb, xb)
+        | Expr::F32DotW(n, wb, xb)
+        | Expr::F32DotA(n, wb, xb)
+        | Expr::I8DotW(n, wb, xb)
+        | Expr::I8DotA(n, wb, xb) => arm64_max_spill_depth(n)
             .max(1 + arm64_max_spill_depth(wb))
             .max(3 + arm64_max_spill_depth(xb)),
         Expr::Lam(_, _, _) => 0,
@@ -757,6 +761,54 @@ impl Arm64Asm {
                 self.emit(0xB500_0000 | (((back_tail as u32) & 0x7FFFF) << 5) | 12); // CBNZ x12, tloop
                 self.patch_cb(skip_tail);
                 self.emit(0x1E26_0000); // FMOV w0, s0
+                Ok(())
+            }
+            Expr::I8DotW(n, wi, ai) | Expr::I8DotA(n, wi, ai) => {
+                let is_w = matches!(expr, Expr::I8DotW(_, _, _));
+                self.compile_expr(n, spill_idx)?;
+                self.emit_str_uoff(0, 31, spill_idx);
+                self.compile_expr(wi, spill_idx + 1)?;
+                self.emit_str_uoff(0, 31, spill_idx + 1);
+                self.compile_expr(ai, spill_idx + 2)?;
+                self.emit(0x9240_5800 | (0 << 5) | 13); // AND x13, x0, #0x7FFFFF
+                self.emit_ldr_uoff(12, 31, spill_idx + 1); // x12 = wi/a1
+                self.emit_ldr_uoff(11, 31, spill_idx); // x11 = n
+                self.emit_ldr_uoff(14, 20, 4); // x14 = arena
+                if is_w {
+                    self.emit_ldr_uoff(15, 20, 5); // x15 = weights
+                    self.emit(0x8B0C_01E9); // ADD x9, x15, x12
+                } else {
+                    self.emit(0x9240_5800 | (12 << 5) | 12); // AND x12, x12, #0x7FFFFF
+                    self.emit(0x8B0C_01C9); // ADD x9, x14, x12
+                }
+                self.emit(0x8B0D_01CA); // ADD x10, x14, x13
+                // 16-byte ARMv8.2-A NEON SDOT loop
+                self.emit(0x4F00_0400); // MOVI v0.4s, #0
+                self.emit(0xD344_FC00 | (11 << 5) | 12); // LSR x12, x11, #4
+                let skip_vec = self.emit_cbz_placeholder(12);
+                let vloop = self.words.len();
+                self.emit(0x3CC1_0521); // LDR q1, [x9], #16
+                self.emit(0x3CC1_0542); // LDR q2, [x10], #16
+                self.emit(0x4E82_9420); // SDOT v0.4s, v1.16b, v2.16b
+                self.emit_sub_imm(12, 12, 1);
+                let back_vec = (vloop as isize) - (self.words.len() as isize);
+                self.emit(0xB500_0000 | (((back_vec as u32) & 0x7FFFF) << 5) | 12); // CBNZ x12, vloop
+                self.patch_cb(skip_vec);
+                // Horizontal sum: ADDV s0, v0.4s; FMOV w8, s0
+                self.emit(0x4EB1_B800); // ADDV s0, v0.4s
+                self.emit(0x1E26_0008); // FMOV w8, s0
+                // Scalar i8 tail (n & 15)
+                self.emit(0x9240_0C00 | (11 << 5) | 14); // AND x14, x11, #15
+                let skip_tail = self.emit_cbz_placeholder(14);
+                let tloop = self.words.len();
+                self.emit(0x3880_152C); // LDRSB w12, [x9], #1
+                self.emit(0x3880_154D); // LDRSB w13, [x10], #1
+                self.emit(0x1B0D_2188); // MADD w8, w12, w13, w8
+                self.emit_sub_imm(14, 14, 1);
+                let back_tail = (tloop as isize) - (self.words.len() as isize);
+                self.emit(0xB500_0000 | (((back_tail as u32) & 0x7FFFF) << 5) | 14); // CBNZ x14, tloop
+                self.patch_cb(skip_tail);
+                self.emit(0x9340_7D00); // SXTW x0, w8
                 Ok(())
             }
             Expr::Lam(_, _, _) => Err("unexpected nested lambda in ARM64 JIT".to_string()),
