@@ -1,10 +1,11 @@
 use crate::ast::Event;
-use crate::jit_x64::HostVTable;
+use crate::jit_x64::{DspHostVTable, HostVTable};
 
 const STACK_SIZE: usize = 4096;
 
 pub struct Arm64SimState {
     pub regs: [u64; 31],
+    pub v: [[f32; 4]; 32],
     pub sp: usize,
     pub stack: Vec<u8>,
     pub flag_z: bool,
@@ -13,6 +14,13 @@ pub struct Arm64SimState {
     pub mem_ptr: *mut u64,
     pub arena_ptr: *mut u64,
     pub vtable: *mut HostVTable,
+    pub vtable_size: u64,
+    pub weights_ptr: *const u32,
+    pub weights_len: usize,
+    pub in_ptr: *const u32,
+    pub in_len: usize,
+    pub out_ptr: *mut u32,
+    pub out_len: usize,
 }
 
 impl Arm64SimState {
@@ -25,6 +33,7 @@ impl Arm64SimState {
         let arena_ptr = unsafe { (*vtable).arena };
         Self {
             regs,
+            v: [[0.0f32; 4]; 32],
             sp: STACK_SIZE,
             stack: vec![0u8; STACK_SIZE],
             flag_z: false,
@@ -33,6 +42,13 @@ impl Arm64SimState {
             mem_ptr,
             arena_ptr,
             vtable,
+            vtable_size: 40,
+            weights_ptr: std::ptr::null(),
+            weights_len: 0,
+            in_ptr: std::ptr::null(),
+            in_len: 0,
+            out_ptr: std::ptr::null_mut(),
+            out_len: 0,
         }
     }
 
@@ -52,7 +68,7 @@ impl Arm64SimState {
 
     fn read_u64_addr(&self, addr: u64) -> Result<u64, String> {
         let vt_addr = self.vtable as u64;
-        if addr >= vt_addr && addr < vt_addr + 40 {
+        if addr >= vt_addr && addr < vt_addr + self.vtable_size {
             let off = (addr - vt_addr) as usize;
             unsafe {
                 let p = (self.vtable as *const u8).add(off) as *const u64;
@@ -113,12 +129,84 @@ impl Arm64SimState {
         Err(format!("ARM64 sim invalid write addr 0x{addr:x}"))
     }
 
+    fn read_u32_addr(&self, addr: u64) -> Result<u32, String> {
+        if !self.arena_ptr.is_null() {
+            let a_addr = self.arena_ptr as u64;
+            if addr >= a_addr && addr + 4 <= a_addr + (crate::vm::ARENA_LEN as u64) * 8 {
+                let off = (addr - a_addr) as usize;
+                unsafe {
+                    let p = (self.arena_ptr as *const u8).add(off) as *const u32;
+                    return Ok(*p);
+                }
+            }
+        }
+        if !self.weights_ptr.is_null() && self.weights_len > 0 {
+            let w_addr = self.weights_ptr as u64;
+            if addr >= w_addr && addr + 4 <= w_addr + (self.weights_len as u64) * 4 {
+                let off = (addr - w_addr) as usize;
+                unsafe {
+                    let p = (self.weights_ptr as *const u8).add(off) as *const u32;
+                    return Ok(*p);
+                }
+            }
+        }
+        if !self.in_ptr.is_null() && self.in_len > 0 {
+            let i_addr = self.in_ptr as u64;
+            if addr >= i_addr && addr + 4 <= i_addr + (self.in_len as u64) * 4 {
+                let off = (addr - i_addr) as usize;
+                unsafe {
+                    let p = (self.in_ptr as *const u8).add(off) as *const u32;
+                    return Ok(*p);
+                }
+            }
+        }
+        if !self.out_ptr.is_null() && self.out_len > 0 {
+            let o_addr = self.out_ptr as u64;
+            if addr >= o_addr && addr + 4 <= o_addr + (self.out_len as u64) * 4 {
+                let off = (addr - o_addr) as usize;
+                unsafe {
+                    let p = (self.out_ptr as *const u8).add(off) as *const u32;
+                    return Ok(*p);
+                }
+            }
+        }
+        Err(format!("ARM64 sim invalid u32 read addr 0x{addr:x}"))
+    }
+
+    fn write_u32_addr(&mut self, addr: u64, val: u32) -> Result<(), String> {
+        if !self.arena_ptr.is_null() {
+            let a_addr = self.arena_ptr as u64;
+            if addr >= a_addr && addr + 4 <= a_addr + (crate::vm::ARENA_LEN as u64) * 8 {
+                let off = (addr - a_addr) as usize;
+                unsafe {
+                    let p = (self.arena_ptr as *mut u8).add(off) as *mut u32;
+                    *p = val;
+                    return Ok(());
+                }
+            }
+        }
+        if !self.out_ptr.is_null() && self.out_len > 0 {
+            let o_addr = self.out_ptr as u64;
+            if addr >= o_addr && addr + 4 <= o_addr + (self.out_len as u64) * 4 {
+                let off = (addr - o_addr) as usize;
+                unsafe {
+                    let p = (self.out_ptr as *mut u8).add(off) as *mut u32;
+                    *p = val;
+                    return Ok(());
+                }
+            }
+        }
+        Err(format!("ARM64 sim invalid u32 write addr 0x{addr:x}"))
+    }
+
     fn cond_holds(&self, cond: u8) -> bool {
         match cond {
             0b0000 => self.flag_z,  // EQ
             0b0001 => !self.flag_z, // NE
             0b0010 => self.flag_c,  // CS / HS
             0b0011 => !self.flag_c, // CC / LO
+            0b0100 => self.flag_n,  // MI (<)
+            0b0101 => !self.flag_n, // PL (>= or NaN)
             _ => false,
         }
     }
@@ -418,6 +506,140 @@ impl Arm64SimState {
                 let v = self.read_u64_addr(old_sp as u64)?;
                 self.set_reg(rt, v);
                 self.sp = (old_sp as isize + imm9 as isize) as usize;
+            } else if (w & 0xFFE0_FC00) == 0x8B00_0800 {
+                // ADD Xd, Xn, Xm, LSL #2
+                let rm = ((w >> 16) & 31) as usize;
+                let rn = ((w >> 5) & 31) as usize;
+                let rd = (w & 31) as usize;
+                self.set_reg(rd, self.get_reg(rn).wrapping_add(self.get_reg(rm) << 2));
+            } else if (w & 0xFFFF_FC00) == 0x9240_5000 {
+                // AND Xd, Xn, #0x1FFFFF
+                let rn = ((w >> 5) & 31) as usize;
+                let rd = (w & 31) as usize;
+                self.set_reg(rd, self.get_reg(rn) & 0x1F_FFFF);
+            } else if (w & 0xFFFF_FC00) == 0x9240_0400 {
+                // AND Xd, Xn, #3
+                let rn = ((w >> 5) & 31) as usize;
+                let rd = (w & 31) as usize;
+                self.set_reg(rd, self.get_reg(rn) & 3);
+            } else if (w & 0xFFFF_FC00) == 0xD342_FC00 {
+                // LSR Xd, Xn, #2
+                let rn = ((w >> 5) & 31) as usize;
+                let rd = (w & 31) as usize;
+                self.set_reg(rd, self.get_reg(rn) >> 2);
+            } else if w == 0x2A00_03E0 {
+                // MOV w0, w0 (zero-extend low 32 bits)
+                self.regs[0] &= 0xFFFF_FFFF;
+            } else if (w & 0xFFE0_FC00) == 0xB860_7800 {
+                // LDR Wt, [Xn, Xm, LSL #2]
+                let rm = ((w >> 16) & 31) as usize;
+                let rn = ((w >> 5) & 31) as usize;
+                let rt = (w & 31) as usize;
+                let addr = self.get_reg(rn) + self.get_reg(rm) * 4;
+                let val = self.read_u32_addr(addr)?;
+                self.set_reg(rt, val as u64);
+            } else if (w & 0xFFE0_FC00) == 0xB820_7800 {
+                // STR Wt, [Xn, Xm, LSL #2]
+                let rm = ((w >> 16) & 31) as usize;
+                let rn = ((w >> 5) & 31) as usize;
+                let rt = (w & 31) as usize;
+                let addr = self.get_reg(rn) + self.get_reg(rm) * 4;
+                self.write_u32_addr(addr, self.get_reg(rt) as u32)?;
+            } else if w == 0x1E27_0000 {
+                // FMOV s0, w0
+                self.v[0][0] = f32::from_bits(self.regs[0] as u32);
+            } else if w == 0x1E27_0021 {
+                // FMOV s1, w1
+                self.v[1][0] = f32::from_bits(self.regs[1] as u32);
+            } else if w == 0x1E26_0000 {
+                // FMOV w0, s0
+                self.regs[0] = self.v[0][0].to_bits() as u64;
+            } else if w == 0x1E21_2800 {
+                // FADD s0, s0, s1
+                self.v[0][0] += self.v[1][0];
+            } else if w == 0x1E21_3800 {
+                // FSUB s0, s0, s1
+                self.v[0][0] -= self.v[1][0];
+            } else if w == 0x1E21_0800 {
+                // FMUL s0, s0, s1
+                self.v[0][0] *= self.v[1][0];
+            } else if w == 0x1E21_1800 {
+                // FDIV s0, s0, s1
+                self.v[0][0] /= self.v[1][0];
+            } else if w == 0x1E21_C000 {
+                // FSQRT s0, s0
+                self.v[0][0] = self.v[0][0].sqrt();
+            } else if w == 0x1E21_2000 {
+                // FCMP s0, s1
+                let a = self.v[0][0];
+                let b = self.v[1][0];
+                if a.is_nan() || b.is_nan() {
+                    self.flag_n = false;
+                    self.flag_z = false;
+                    self.flag_c = true;
+                } else if a == b {
+                    self.flag_n = false;
+                    self.flag_z = true;
+                    self.flag_c = true;
+                } else if a < b {
+                    self.flag_n = true;
+                    self.flag_z = false;
+                    self.flag_c = false;
+                } else {
+                    self.flag_n = false;
+                    self.flag_z = false;
+                    self.flag_c = true;
+                }
+            } else if w == 0x9E23_0000 {
+                // UCVTF s0, x0
+                self.v[0][0] = self.regs[0] as f32;
+            } else if w == 0x9E39_0000 {
+                // FCVTZU x0, s0
+                let f = self.v[0][0];
+                self.regs[0] = if f.is_nan() || f <= 0.0 {
+                    0
+                } else if f >= (u64::MAX as f32) {
+                    u64::MAX
+                } else {
+                    f as u64
+                };
+            } else if w == 0x4F00_0400 {
+                // MOVI v0.4s, #0
+                self.v[0] = [0.0f32; 4];
+            } else if w == 0x3CC1_0521 || w == 0x3CC1_0542 {
+                // LDR q1, [x9], #16  /  LDR q2, [x10], #16
+                let rn = ((w >> 5) & 31) as usize;
+                let rt = (w & 31) as usize;
+                let base = self.get_reg(rn);
+                for lane in 0..4 {
+                    let bits = self.read_u32_addr(base + (lane as u64) * 4)?;
+                    self.v[rt][lane] = f32::from_bits(bits);
+                }
+                self.set_reg(rn, base + 16);
+            } else if w == 0x4E22_CC20 {
+                // FMLA v0.4s, v1.4s, v2.4s
+                for lane in 0..4 {
+                    self.v[0][lane] = self.v[1][lane].mul_add(self.v[2][lane], self.v[0][lane]);
+                }
+            } else if w == 0x6E20_D400 {
+                // FADDP v0.4s, v0.4s, v0.4s
+                let s01 = self.v[0][0] + self.v[0][1];
+                let s23 = self.v[0][2] + self.v[0][3];
+                self.v[0] = [s01, s23, s01, s23];
+            } else if w == 0x7E30_D800 {
+                // FADDP s0, v0.2s
+                self.v[0][0] = self.v[0][0] + self.v[0][1];
+            } else if w == 0xBC40_4521 || w == 0xBC40_4542 {
+                // LDR s1, [x9], #4  /  LDR s2, [x10], #4
+                let rn = ((w >> 5) & 31) as usize;
+                let rt = (w & 31) as usize;
+                let base = self.get_reg(rn);
+                let bits = self.read_u32_addr(base)?;
+                self.v[rt][0] = f32::from_bits(bits);
+                self.set_reg(rn, base + 4);
+            } else if w == 0x1F02_0020 {
+                // FMADD s0, s1, s2, s0
+                self.v[0][0] = self.v[1][0].mul_add(self.v[2][0], self.v[0][0]);
             } else {
                 return Err(format!("ARM64 sim unsupported instruction 0x{w:08x} at pc={pc}"));
             }
@@ -482,4 +704,41 @@ pub fn run_arm64_sim(
     let mut mem = [0u64; 256];
     let mut arena = vec![0u64; crate::vm::ARENA_LEN];
     run_arm64_sim_with_mem_arena(words, arg0, oracle_val, &mut mem, &mut arena)
+}
+
+#[allow(dead_code)]
+pub fn run_arm64_sim_dsp(
+    words: &[u32],
+    arg0: u64,
+    mem: &mut [u64; 256],
+    arena: &mut [u64],
+    weights: &[u32],
+    in_buf: &[u32],
+    out_buf: &mut [u32],
+) -> Result<u64, String> {
+    let mut ctx = crate::jit_x64::JitCtx {
+        events: Vec::new(),
+        oracle_val: 0,
+    };
+    let mut vt = DspHostVTable {
+        base: HostVTable {
+            ctx: (&mut ctx as *mut crate::jit_x64::JitCtx) as *mut u64,
+            mem: mem.as_mut_ptr(),
+            emit_fn: crate::jit_x64::host_emit_collect,
+            recv_fn: crate::jit_x64::host_recv_collect,
+            arena: arena.as_mut_ptr(),
+        },
+        weights: weights.as_ptr(),
+        in_ptr: in_buf.as_ptr(),
+        out_ptr: out_buf.as_mut_ptr(),
+    };
+    let mut sim = Arm64SimState::new(arg0, (&mut vt as *mut DspHostVTable) as *mut HostVTable);
+    sim.vtable_size = 64;
+    sim.weights_ptr = weights.as_ptr();
+    sim.weights_len = weights.len();
+    sim.in_ptr = in_buf.as_ptr();
+    sim.in_len = in_buf.len();
+    sim.out_ptr = out_buf.as_mut_ptr();
+    sim.out_len = out_buf.len();
+    sim.exec(words)
 }

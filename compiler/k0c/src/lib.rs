@@ -2,6 +2,7 @@ pub mod arm64_sim;
 pub mod ast;
 pub mod dag;
 pub mod diag;
+pub mod elf_arm64;
 pub mod fuse;
 pub mod graph;
 pub mod host_rt;

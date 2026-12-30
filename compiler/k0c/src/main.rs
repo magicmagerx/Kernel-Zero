@@ -1838,9 +1838,24 @@ struct CachedKernel {
 
 fn expr_uses_arena(expr: &Expr) -> bool {
     match expr {
-        Expr::ArenaLoad(_) | Expr::ArenaStore(_, _) | Expr::ArenaLoad8(_) | Expr::ArenaStore8(_, _) | Expr::ArenaDot(_, _, _) => true,
+        Expr::ArenaLoad(_)
+        | Expr::ArenaStore(_, _)
+        | Expr::ArenaLoad8(_)
+        | Expr::ArenaStore8(_, _)
+        | Expr::ArenaDot(_, _, _)
+        | Expr::ArenaLoad32(_)
+        | Expr::ArenaStore32(_, _)
+        | Expr::F32DotW(_, _, _)
+        | Expr::F32DotA(_, _, _) => true,
         Expr::Var(_) | Expr::Lit(_) | Expr::Recv(_) => false,
-        Expr::Emit(_, e) | Expr::Load(e) | Expr::Lam(_, _, e) => expr_uses_arena(e),
+        Expr::Emit(_, e)
+        | Expr::Load(e)
+        | Expr::Lam(_, _, e)
+        | Expr::FSqrt(e)
+        | Expr::FFromI(e)
+        | Expr::FToI(e)
+        | Expr::WeightLoad32(e)
+        | Expr::InLoad32(e) => expr_uses_arena(e),
         Expr::Add(a, b)
         | Expr::Sub(a, b)
         | Expr::Mul(a, b)
@@ -1851,7 +1866,13 @@ fn expr_uses_arena(expr: &Expr) -> bool {
         | Expr::Div(a, b)
         | Expr::Mod(a, b)
         | Expr::Store(a, b)
-        | Expr::App(a, b) => expr_uses_arena(a) || expr_uses_arena(b),
+        | Expr::App(a, b)
+        | Expr::FAdd(a, b)
+        | Expr::FSub(a, b)
+        | Expr::FMul(a, b)
+        | Expr::FDiv(a, b)
+        | Expr::FLt(a, b)
+        | Expr::OutStore32(a, b) => expr_uses_arena(a) || expr_uses_arena(b),
         Expr::Ifz(a, b, c) | Expr::Loop(a, b, c) | Expr::WhileBounded(a, b, c) => {
             expr_uses_arena(a) || expr_uses_arena(b) || expr_uses_arena(c)
         }

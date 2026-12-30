@@ -17,19 +17,37 @@ fn collect_channels(expr: &Expr, in_mask: &mut u64, out_mask: &mut u64) -> Resul
         | Expr::App(a, b)
         | Expr::Store(a, b)
         | Expr::ArenaStore(a, b)
-        | Expr::ArenaStore8(a, b) => {
+        | Expr::ArenaStore8(a, b)
+        | Expr::FAdd(a, b)
+        | Expr::FSub(a, b)
+        | Expr::FMul(a, b)
+        | Expr::FDiv(a, b)
+        | Expr::FLt(a, b)
+        | Expr::ArenaStore32(a, b)
+        | Expr::OutStore32(a, b) => {
             collect_channels(a, in_mask, out_mask)?;
             collect_channels(b, in_mask, out_mask)
         }
         Expr::Ifz(c, t, f)
         | Expr::Loop(c, t, f)
         | Expr::ArenaDot(c, t, f)
+        | Expr::F32DotW(c, t, f)
+        | Expr::F32DotA(c, t, f)
         | Expr::WhileBounded(c, t, f) => {
             collect_channels(c, in_mask, out_mask)?;
             collect_channels(t, in_mask, out_mask)?;
             collect_channels(f, in_mask, out_mask)
         }
-        Expr::Lam(_, _, body) | Expr::Load(body) | Expr::ArenaLoad(body) | Expr::ArenaLoad8(body) => {
+        Expr::Lam(_, _, body)
+        | Expr::Load(body)
+        | Expr::ArenaLoad(body)
+        | Expr::ArenaLoad8(body)
+        | Expr::FSqrt(body)
+        | Expr::FFromI(body)
+        | Expr::FToI(body)
+        | Expr::ArenaLoad32(body)
+        | Expr::WeightLoad32(body)
+        | Expr::InLoad32(body) => {
             collect_channels(body, in_mask, out_mask)
         }
         Expr::Recv(ch) => {

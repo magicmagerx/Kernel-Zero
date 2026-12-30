@@ -16,7 +16,12 @@ pub fn typecheck(gamma: &mut Vec<Ty>, expr: &Expr) -> Option<(Eff, Ty)> {
         | Expr::Bor(e1, e2)
         | Expr::Shr(e1, e2)
         | Expr::Div(e1, e2)
-        | Expr::Mod(e1, e2) => {
+        | Expr::Mod(e1, e2)
+        | Expr::FAdd(e1, e2)
+        | Expr::FSub(e1, e2)
+        | Expr::FMul(e1, e2)
+        | Expr::FDiv(e1, e2)
+        | Expr::FLt(e1, e2) => {
             let (eff1, t1) = typecheck(gamma, e1)?;
             let (eff2, t2) = typecheck(gamma, e2)?;
             if t1 == Ty::Nat && t2 == Ty::Nat {
@@ -104,7 +109,19 @@ pub fn typecheck(gamma: &mut Vec<Ty>, expr: &Expr) -> Option<(Eff, Ty)> {
                 None
             }
         }
-        Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) => {
+        Expr::FSqrt(a) | Expr::FFromI(a) | Expr::FToI(a) => {
+            let (eff, ta) = typecheck(gamma, a)?;
+            if ta == Ty::Nat {
+                Some((eff, Ty::Nat))
+            } else {
+                None
+            }
+        }
+        Expr::ArenaLoad(idx)
+        | Expr::ArenaLoad8(idx)
+        | Expr::ArenaLoad32(idx)
+        | Expr::WeightLoad32(idx)
+        | Expr::InLoad32(idx) => {
             let (eff, ti) = typecheck(gamma, idx)?;
             if ti == Ty::Nat {
                 Some((eff.join(Eff::State), Ty::Nat))
@@ -112,7 +129,10 @@ pub fn typecheck(gamma: &mut Vec<Ty>, expr: &Expr) -> Option<(Eff, Ty)> {
                 None
             }
         }
-        Expr::ArenaStore(idx, val) | Expr::ArenaStore8(idx, val) => {
+        Expr::ArenaStore(idx, val)
+        | Expr::ArenaStore8(idx, val)
+        | Expr::ArenaStore32(idx, val)
+        | Expr::OutStore32(idx, val) => {
             let (eff1, ti) = typecheck(gamma, idx)?;
             let (eff2, tv) = typecheck(gamma, val)?;
             if ti == Ty::Nat && tv == Ty::Nat {
@@ -121,7 +141,7 @@ pub fn typecheck(gamma: &mut Vec<Ty>, expr: &Expr) -> Option<(Eff, Ty)> {
                 None
             }
         }
-        Expr::ArenaDot(n, wb, xb) => {
+        Expr::ArenaDot(n, wb, xb) | Expr::F32DotW(n, wb, xb) | Expr::F32DotA(n, wb, xb) => {
             let (e1, t1) = typecheck(gamma, n)?;
             let (e2, t2) = typecheck(gamma, wb)?;
             let (e3, t3) = typecheck(gamma, xb)?;

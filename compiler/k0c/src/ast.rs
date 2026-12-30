@@ -79,6 +79,22 @@ pub enum Expr {
     ArenaStore8(Box<Expr>, Box<Expr>),
     ArenaDot(Box<Expr>, Box<Expr>, Box<Expr>),
     WhileBounded(Box<Expr>, Box<Expr>, Box<Expr>),
+    // v4.1 FP32 / NEON SIMD / External Weights DSP ops (IEEE-754 f32 bits in low 32 bits of u64)
+    FAdd(Box<Expr>, Box<Expr>),
+    FSub(Box<Expr>, Box<Expr>),
+    FMul(Box<Expr>, Box<Expr>),
+    FDiv(Box<Expr>, Box<Expr>),
+    FSqrt(Box<Expr>),
+    FLt(Box<Expr>, Box<Expr>),
+    FFromI(Box<Expr>),
+    FToI(Box<Expr>),
+    ArenaLoad32(Box<Expr>),
+    ArenaStore32(Box<Expr>, Box<Expr>),
+    WeightLoad32(Box<Expr>),
+    InLoad32(Box<Expr>),
+    OutStore32(Box<Expr>, Box<Expr>),
+    F32DotW(Box<Expr>, Box<Expr>, Box<Expr>),
+    F32DotA(Box<Expr>, Box<Expr>, Box<Expr>),
 }
 
 impl Expr {
@@ -114,6 +130,25 @@ impl Expr {
             }
             Expr::WhileBounded(n, i, b) => {
                 format!("W {} {} {}", n.to_compact(), i.to_compact(), b.to_compact())
+            }
+            Expr::FAdd(a, b) => format!("F+ {} {}", a.to_compact(), b.to_compact()),
+            Expr::FSub(a, b) => format!("F- {} {}", a.to_compact(), b.to_compact()),
+            Expr::FMul(a, b) => format!("F* {} {}", a.to_compact(), b.to_compact()),
+            Expr::FDiv(a, b) => format!("F/ {} {}", a.to_compact(), b.to_compact()),
+            Expr::FSqrt(a) => format!("FQ {}", a.to_compact()),
+            Expr::FLt(a, b) => format!("F< {} {}", a.to_compact(), b.to_compact()),
+            Expr::FFromI(a) => format!("FI {}", a.to_compact()),
+            Expr::FToI(a) => format!("FU {}", a.to_compact()),
+            Expr::ArenaLoad32(i) => format!("FL {}", i.to_compact()),
+            Expr::ArenaStore32(i, v) => format!("FS {} {}", i.to_compact(), v.to_compact()),
+            Expr::WeightLoad32(i) => format!("FW {}", i.to_compact()),
+            Expr::InLoad32(i) => format!("FN {}", i.to_compact()),
+            Expr::OutStore32(i, v) => format!("FO {} {}", i.to_compact(), v.to_compact()),
+            Expr::F32DotW(n, wi, ai) => {
+                format!("FD {} {} {}", n.to_compact(), wi.to_compact(), ai.to_compact())
+            }
+            Expr::F32DotA(n, a1, a2) => {
+                format!("FA {} {} {}", n.to_compact(), a1.to_compact(), a2.to_compact())
             }
         }
     }

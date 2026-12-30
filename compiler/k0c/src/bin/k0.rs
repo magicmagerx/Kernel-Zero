@@ -13,6 +13,7 @@ use k0c::libpack::fnv1a64;
 use k0c::mcp::run_mcp_server;
 use k0c::opt::optimize;
 use k0c::patch::apply_patch;
+use k0c::elf_arm64::emit_arm64_elf64_obj;
 use k0c::pe_x64::emit_pe32_plus_exe;
 use k0c::source::{load_k0_source, load_any_program, save_k0b_program};
 use k0c::win_ui::{run_ui_headless, run_ui_window};
@@ -71,6 +72,22 @@ fn cmd_emit_exe(file: &str, out: &str) -> Result<(), String> {
         "EMIT_EXE {file} -> {out} (pe_bytes={pe_bytes}, jit_bytes={}, init_mem={})",
         jit_bytes.len(),
         prog.init_mem.len()
+    );
+    Ok(())
+}
+
+fn cmd_emit_obj(file: &str, out: &str, symbol: &str) -> Result<(), String> {
+    let prog = load_any_program(Path::new(file))?;
+    if prog.is_dag {
+        return Err("emit-obj currently supports single-expression pure/state .k0 programs".to_string());
+    }
+    let opt = optimize(&prog.nodes[0]);
+    let elf_bytes = emit_arm64_elf64_obj(&opt, symbol)?;
+    std::fs::write(out, &elf_bytes)
+        .map_err(|e| format!("failed to write '{out}': {e}"))?;
+    println!(
+        "EMIT_OBJ {file} -> {out} (elf_bytes={}, arch=aarch64, symbol={symbol})",
+        elf_bytes.len()
     );
     Ok(())
 }
@@ -312,6 +329,31 @@ fn run_main() {
             match (file, out) {
                 (Ok(f), Some(o)) => cmd_emit_exe(f, o),
                 _ => Err("usage: k0 emit-exe <file.k0> -o <out.exe>".to_string()),
+            }
+        }
+        Some("emit-obj") => {
+            let file = args.get(2).ok_or_else(|| "usage: k0 emit-obj <file.k0> -o <out.o> [--symbol <name>]".to_string());
+            let mut out: Option<&str> = None;
+            let mut symbol: &str = "kern0_step";
+            let mut i = 3;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "-o" => {
+                        out = args.get(i + 1).map(|s| s.as_str());
+                        i += 2;
+                    }
+                    "--symbol" => {
+                        if let Some(sym) = args.get(i + 1) {
+                            symbol = sym.as_str();
+                        }
+                        i += 2;
+                    }
+                    _ => i += 1,
+                }
+            }
+            match (file, out) {
+                (Ok(f), Some(o)) => cmd_emit_obj(f, o, symbol),
+                _ => Err("usage: k0 emit-obj <file.k0> -o <out.o> [--symbol <name>]".to_string()),
             }
         }
         Some("emit-core") => {

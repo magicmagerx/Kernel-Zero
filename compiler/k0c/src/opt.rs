@@ -46,6 +46,21 @@ pub fn shift_up(d: u64, c: u64, expr: &Expr) -> Expr {
         Expr::ArenaStore8(idx, val) => {
             Expr::ArenaStore8(Box::new(shift_up(d, c, idx)), Box::new(shift_up(d, c, val)))
         }
+        Expr::FAdd(a, b) => Expr::FAdd(Box::new(shift_up(d, c, a)), Box::new(shift_up(d, c, b))),
+        Expr::FSub(a, b) => Expr::FSub(Box::new(shift_up(d, c, a)), Box::new(shift_up(d, c, b))),
+        Expr::FMul(a, b) => Expr::FMul(Box::new(shift_up(d, c, a)), Box::new(shift_up(d, c, b))),
+        Expr::FDiv(a, b) => Expr::FDiv(Box::new(shift_up(d, c, a)), Box::new(shift_up(d, c, b))),
+        Expr::FSqrt(a) => Expr::FSqrt(Box::new(shift_up(d, c, a))),
+        Expr::FLt(a, b) => Expr::FLt(Box::new(shift_up(d, c, a)), Box::new(shift_up(d, c, b))),
+        Expr::FFromI(a) => Expr::FFromI(Box::new(shift_up(d, c, a))),
+        Expr::FToI(a) => Expr::FToI(Box::new(shift_up(d, c, a))),
+        Expr::ArenaLoad32(i) => Expr::ArenaLoad32(Box::new(shift_up(d, c, i))),
+        Expr::ArenaStore32(i, v) => Expr::ArenaStore32(Box::new(shift_up(d, c, i)), Box::new(shift_up(d, c, v))),
+        Expr::WeightLoad32(i) => Expr::WeightLoad32(Box::new(shift_up(d, c, i))),
+        Expr::InLoad32(i) => Expr::InLoad32(Box::new(shift_up(d, c, i))),
+        Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(shift_up(d, c, i)), Box::new(shift_up(d, c, v))),
+        Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(shift_up(d, c, n)), Box::new(shift_up(d, c, wi)), Box::new(shift_up(d, c, ai))),
+        Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(shift_up(d, c, n)), Box::new(shift_up(d, c, a1)), Box::new(shift_up(d, c, a2))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(shift_up(d, c, n)),
             Box::new(shift_up(d, c, wb)),
@@ -112,6 +127,21 @@ pub fn subst(k: u64, s: &Expr, expr: &Expr) -> Expr {
         Expr::ArenaStore8(idx, val) => {
             Expr::ArenaStore8(Box::new(subst(k, s, idx)), Box::new(subst(k, s, val)))
         }
+        Expr::FAdd(a, b) => Expr::FAdd(Box::new(subst(k, s, a)), Box::new(subst(k, s, b))),
+        Expr::FSub(a, b) => Expr::FSub(Box::new(subst(k, s, a)), Box::new(subst(k, s, b))),
+        Expr::FMul(a, b) => Expr::FMul(Box::new(subst(k, s, a)), Box::new(subst(k, s, b))),
+        Expr::FDiv(a, b) => Expr::FDiv(Box::new(subst(k, s, a)), Box::new(subst(k, s, b))),
+        Expr::FSqrt(a) => Expr::FSqrt(Box::new(subst(k, s, a))),
+        Expr::FLt(a, b) => Expr::FLt(Box::new(subst(k, s, a)), Box::new(subst(k, s, b))),
+        Expr::FFromI(a) => Expr::FFromI(Box::new(subst(k, s, a))),
+        Expr::FToI(a) => Expr::FToI(Box::new(subst(k, s, a))),
+        Expr::ArenaLoad32(i) => Expr::ArenaLoad32(Box::new(subst(k, s, i))),
+        Expr::ArenaStore32(i, v) => Expr::ArenaStore32(Box::new(subst(k, s, i)), Box::new(subst(k, s, v))),
+        Expr::WeightLoad32(i) => Expr::WeightLoad32(Box::new(subst(k, s, i))),
+        Expr::InLoad32(i) => Expr::InLoad32(Box::new(subst(k, s, i))),
+        Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(subst(k, s, i)), Box::new(subst(k, s, v))),
+        Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(subst(k, s, n)), Box::new(subst(k, s, wi)), Box::new(subst(k, s, ai))),
+        Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(subst(k, s, n)), Box::new(subst(k, s, a1)), Box::new(subst(k, s, a2))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(subst(k, s, n)),
             Box::new(subst(k, s, wb)),
@@ -184,12 +214,31 @@ fn ast_size(e: &Expr) -> usize {
         | Expr::App(a, b)
         | Expr::Store(a, b)
         | Expr::ArenaStore(a, b)
-        | Expr::ArenaStore8(a, b) => 1 + ast_size(a) + ast_size(b),
+        | Expr::ArenaStore8(a, b)
+        | Expr::FAdd(a, b)
+        | Expr::FSub(a, b)
+        | Expr::FMul(a, b)
+        | Expr::FDiv(a, b)
+        | Expr::FLt(a, b)
+        | Expr::ArenaStore32(a, b)
+        | Expr::OutStore32(a, b) => 1 + ast_size(a) + ast_size(b),
         Expr::Ifz(a, b, c)
         | Expr::Loop(a, b, c)
         | Expr::WhileBounded(a, b, c)
-        | Expr::ArenaDot(a, b, c) => 1 + ast_size(a) + ast_size(b) + ast_size(c),
-        Expr::Lam(_, _, b) | Expr::Emit(_, b) | Expr::Load(b) | Expr::ArenaLoad(b) | Expr::ArenaLoad8(b) => {
+        | Expr::ArenaDot(a, b, c)
+        | Expr::F32DotW(a, b, c)
+        | Expr::F32DotA(a, b, c) => 1 + ast_size(a) + ast_size(b) + ast_size(c),
+        Expr::Lam(_, _, b)
+        | Expr::Emit(_, b)
+        | Expr::Load(b)
+        | Expr::ArenaLoad(b)
+        | Expr::ArenaLoad8(b)
+        | Expr::FSqrt(b)
+        | Expr::FFromI(b)
+        | Expr::FToI(b)
+        | Expr::ArenaLoad32(b)
+        | Expr::WeightLoad32(b)
+        | Expr::InLoad32(b) => {
             1 + ast_size(b)
         }
     }
@@ -345,6 +394,21 @@ fn optimize_core(expr: &Expr) -> Expr {
         Expr::ArenaStore8(idx, val) => {
             Expr::ArenaStore8(Box::new(optimize_core(idx)), Box::new(optimize_core(val)))
         }
+        Expr::FAdd(a, b) => Expr::FAdd(Box::new(optimize_core(a)), Box::new(optimize_core(b))),
+        Expr::FSub(a, b) => Expr::FSub(Box::new(optimize_core(a)), Box::new(optimize_core(b))),
+        Expr::FMul(a, b) => Expr::FMul(Box::new(optimize_core(a)), Box::new(optimize_core(b))),
+        Expr::FDiv(a, b) => Expr::FDiv(Box::new(optimize_core(a)), Box::new(optimize_core(b))),
+        Expr::FSqrt(a) => Expr::FSqrt(Box::new(optimize_core(a))),
+        Expr::FLt(a, b) => Expr::FLt(Box::new(optimize_core(a)), Box::new(optimize_core(b))),
+        Expr::FFromI(a) => Expr::FFromI(Box::new(optimize_core(a))),
+        Expr::FToI(a) => Expr::FToI(Box::new(optimize_core(a))),
+        Expr::ArenaLoad32(i) => Expr::ArenaLoad32(Box::new(optimize_core(i))),
+        Expr::ArenaStore32(i, v) => Expr::ArenaStore32(Box::new(optimize_core(i)), Box::new(optimize_core(v))),
+        Expr::WeightLoad32(i) => Expr::WeightLoad32(Box::new(optimize_core(i))),
+        Expr::InLoad32(i) => Expr::InLoad32(Box::new(optimize_core(i))),
+        Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(optimize_core(i)), Box::new(optimize_core(v))),
+        Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(optimize_core(n)), Box::new(optimize_core(wi)), Box::new(optimize_core(ai))),
+        Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(optimize_core(n)), Box::new(optimize_core(a1)), Box::new(optimize_core(a2))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(optimize_core(n)),
             Box::new(optimize_core(wb)),
@@ -488,6 +552,21 @@ fn replace_at_depth0(e: &Expr, target: &Expr, repl: &Expr) -> Expr {
             Box::new(replace_at_depth0(idx, target, repl)),
             Box::new(replace_at_depth0(v, target, repl)),
         ),
+        Expr::FAdd(a, b) => Expr::FAdd(Box::new(replace_at_depth0(a, target, repl)), Box::new(replace_at_depth0(b, target, repl))),
+        Expr::FSub(a, b) => Expr::FSub(Box::new(replace_at_depth0(a, target, repl)), Box::new(replace_at_depth0(b, target, repl))),
+        Expr::FMul(a, b) => Expr::FMul(Box::new(replace_at_depth0(a, target, repl)), Box::new(replace_at_depth0(b, target, repl))),
+        Expr::FDiv(a, b) => Expr::FDiv(Box::new(replace_at_depth0(a, target, repl)), Box::new(replace_at_depth0(b, target, repl))),
+        Expr::FSqrt(a) => Expr::FSqrt(Box::new(replace_at_depth0(a, target, repl))),
+        Expr::FLt(a, b) => Expr::FLt(Box::new(replace_at_depth0(a, target, repl)), Box::new(replace_at_depth0(b, target, repl))),
+        Expr::FFromI(a) => Expr::FFromI(Box::new(replace_at_depth0(a, target, repl))),
+        Expr::FToI(a) => Expr::FToI(Box::new(replace_at_depth0(a, target, repl))),
+        Expr::ArenaLoad32(i) => Expr::ArenaLoad32(Box::new(replace_at_depth0(i, target, repl))),
+        Expr::ArenaStore32(i, v) => Expr::ArenaStore32(Box::new(replace_at_depth0(i, target, repl)), Box::new(replace_at_depth0(v, target, repl))),
+        Expr::WeightLoad32(i) => Expr::WeightLoad32(Box::new(replace_at_depth0(i, target, repl))),
+        Expr::InLoad32(i) => Expr::InLoad32(Box::new(replace_at_depth0(i, target, repl))),
+        Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(replace_at_depth0(i, target, repl)), Box::new(replace_at_depth0(v, target, repl))),
+        Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(replace_at_depth0(n, target, repl)), Box::new(replace_at_depth0(wi, target, repl)), Box::new(replace_at_depth0(ai, target, repl))),
+        Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(replace_at_depth0(n, target, repl)), Box::new(replace_at_depth0(a1, target, repl)), Box::new(replace_at_depth0(a2, target, repl))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(replace_at_depth0(n, target, repl)),
             Box::new(replace_at_depth0(wb, target, repl)),
@@ -568,6 +647,21 @@ fn licm_pass(expr: &Expr) -> Expr {
         Expr::ArenaStore8(idx, v) => {
             Expr::ArenaStore8(Box::new(licm_pass(idx)), Box::new(licm_pass(v)))
         }
+        Expr::FAdd(a, b) => Expr::FAdd(Box::new(licm_pass(a)), Box::new(licm_pass(b))),
+        Expr::FSub(a, b) => Expr::FSub(Box::new(licm_pass(a)), Box::new(licm_pass(b))),
+        Expr::FMul(a, b) => Expr::FMul(Box::new(licm_pass(a)), Box::new(licm_pass(b))),
+        Expr::FDiv(a, b) => Expr::FDiv(Box::new(licm_pass(a)), Box::new(licm_pass(b))),
+        Expr::FSqrt(a) => Expr::FSqrt(Box::new(licm_pass(a))),
+        Expr::FLt(a, b) => Expr::FLt(Box::new(licm_pass(a)), Box::new(licm_pass(b))),
+        Expr::FFromI(a) => Expr::FFromI(Box::new(licm_pass(a))),
+        Expr::FToI(a) => Expr::FToI(Box::new(licm_pass(a))),
+        Expr::ArenaLoad32(i) => Expr::ArenaLoad32(Box::new(licm_pass(i))),
+        Expr::ArenaStore32(i, v) => Expr::ArenaStore32(Box::new(licm_pass(i)), Box::new(licm_pass(v))),
+        Expr::WeightLoad32(i) => Expr::WeightLoad32(Box::new(licm_pass(i))),
+        Expr::InLoad32(i) => Expr::InLoad32(Box::new(licm_pass(i))),
+        Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(licm_pass(i)), Box::new(licm_pass(v))),
+        Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(licm_pass(n)), Box::new(licm_pass(wi)), Box::new(licm_pass(ai))),
+        Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(licm_pass(n)), Box::new(licm_pass(a1)), Box::new(licm_pass(a2))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(licm_pass(n)),
             Box::new(licm_pass(wb)),

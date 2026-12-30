@@ -10,6 +10,13 @@ fn arm64_max_spill_depth(expr: &Expr) -> usize {
         | Expr::Store(e1, e2)
         | Expr::ArenaStore(e1, e2)
         | Expr::ArenaStore8(e1, e2)
+        | Expr::FAdd(e1, e2)
+        | Expr::FSub(e1, e2)
+        | Expr::FMul(e1, e2)
+        | Expr::FDiv(e1, e2)
+        | Expr::FLt(e1, e2)
+        | Expr::ArenaStore32(e1, e2)
+        | Expr::OutStore32(e1, e2)
         | Expr::Eq(e1, e2)
         | Expr::Band(e1, e2)
         | Expr::Bor(e1, e2)
@@ -19,7 +26,7 @@ fn arm64_max_spill_depth(expr: &Expr) -> usize {
         Expr::Ifz(c, t, f) => arm64_max_spill_depth(c)
             .max(arm64_max_spill_depth(t))
             .max(arm64_max_spill_depth(f)),
-        Expr::Emit(_, e) | Expr::Load(e) | Expr::ArenaLoad(e) | Expr::ArenaLoad8(e) => {
+        Expr::Emit(_, e) | Expr::Load(e) | Expr::ArenaLoad(e) | Expr::ArenaLoad8(e) | Expr::FSqrt(e) | Expr::FFromI(e) | Expr::FToI(e) | Expr::ArenaLoad32(e) | Expr::WeightLoad32(e) | Expr::InLoad32(e) => {
             arm64_max_spill_depth(e)
         }
         Expr::App(f, a) => {
@@ -34,7 +41,7 @@ fn arm64_max_spill_depth(expr: &Expr) -> usize {
         Expr::Loop(n, init, body) | Expr::WhileBounded(n, init, body) => arm64_max_spill_depth(n)
             .max(1 + arm64_max_spill_depth(init))
             .max(2 + arm64_max_spill_depth(body)),
-        Expr::ArenaDot(n, wb, xb) => arm64_max_spill_depth(n)
+        Expr::ArenaDot(n, wb, xb) | Expr::F32DotW(n, wb, xb) | Expr::F32DotA(n, wb, xb) => arm64_max_spill_depth(n)
             .max(1 + arm64_max_spill_depth(wb))
             .max(3 + arm64_max_spill_depth(xb)),
         Expr::Lam(_, _, _) => 0,
@@ -96,6 +103,26 @@ impl Arm64Asm {
     fn emit_sub_imm(&mut self, rd: u8, rn: u8, imm12: u16) {
         debug_assert!(imm12 < 4096);
         self.emit(0xD100_0000 | ((imm12 as u32) << 10) | ((rn as u32) << 5) | (rd as u32));
+    }
+
+    fn emit_and_arena_u32(&mut self, rd: u8, rn: u8) {
+        // AND Xd, Xn, #0x1FFFFF (21-bit mask for 2M u32/f32 arena slots)
+        self.emit(0x9240_5000 | ((rn as u32) << 5) | (rd as u32));
+    }
+
+    fn emit_ldr_idx4(&mut self, rt: u8, rn: u8, rm: u8) {
+        // LDR Wt, [Xn, Xm, LSL #2] (zero-extends 32-bit load into Xt)
+        self.emit(0xB860_7800 | ((rm as u32) << 16) | ((rn as u32) << 5) | (rt as u32));
+    }
+
+    fn emit_str_idx4(&mut self, rt: u8, rn: u8, rm: u8) {
+        // STR Wt, [Xn, Xm, LSL #2]
+        self.emit(0xB820_7800 | ((rm as u32) << 16) | ((rn as u32) << 5) | (rt as u32));
+    }
+
+    fn emit_add_lsl2(&mut self, rd: u8, rn: u8, rm: u8) {
+        // ADD Xd, Xn, Xm, LSL #2
+        self.emit(0x8B00_0800 | ((rm as u32) << 16) | ((rn as u32) << 5) | (rd as u32));
     }
 
     fn emit_subs_reg(&mut self, rd: u8, rn: u8, rm: u8) {
@@ -590,6 +617,146 @@ impl Arm64Asm {
                 self.patch_cb(done);
                 self.patch_cb(early);
                 self.emit_ldr_uoff(0, 31, acc_slot);
+                Ok(())
+            }
+            Expr::FAdd(a, b) | Expr::FSub(a, b) | Expr::FMul(a, b) | Expr::FDiv(a, b) | Expr::FLt(a, b) => {
+                self.compile_expr(a, spill_idx)?;
+                self.emit_str_uoff(0, 31, spill_idx);
+                self.compile_expr(b, spill_idx + 1)?;
+                self.emit_mov_reg(1, 0); // x1 = b
+                self.emit_ldr_uoff(0, 31, spill_idx); // x0 = a
+                self.emit(0x1E27_0000); // FMOV s0, w0
+                self.emit(0x1E27_0021); // FMOV s1, w1
+                match expr {
+                    Expr::FAdd(_, _) => {
+                        self.emit(0x1E21_2800); // FADD s0, s0, s1
+                        self.emit(0x1E26_0000); // FMOV w0, s0
+                    }
+                    Expr::FSub(_, _) => {
+                        self.emit(0x1E21_3800); // FSUB s0, s0, s1
+                        self.emit(0x1E26_0000); // FMOV w0, s0
+                    }
+                    Expr::FMul(_, _) => {
+                        self.emit(0x1E21_0800); // FMUL s0, s0, s1
+                        self.emit(0x1E26_0000); // FMOV w0, s0
+                    }
+                    Expr::FDiv(_, _) => {
+                        self.emit(0x1E21_1800); // FDIV s0, s0, s1
+                        self.emit(0x1E26_0000); // FMOV w0, s0
+                    }
+                    Expr::FLt(_, _) => {
+                        self.emit(0x1E21_2000); // FCMP s0, s1
+                        self.emit(0x9A9F_57E0); // CSET x0, MI (strict <, false on NaN)
+                    }
+                    _ => unreachable!(),
+                }
+                Ok(())
+            }
+            Expr::FSqrt(a) => {
+                self.compile_expr(a, spill_idx)?;
+                self.emit(0x1E27_0000); // FMOV s0, w0
+                self.emit(0x1E21_C000); // FSQRT s0, s0
+                self.emit(0x1E26_0000); // FMOV w0, s0
+                Ok(())
+            }
+            Expr::FFromI(a) => {
+                self.compile_expr(a, spill_idx)?;
+                self.emit(0x9E23_0000); // UCVTF s0, x0
+                self.emit(0x1E26_0000); // FMOV w0, s0
+                Ok(())
+            }
+            Expr::FToI(a) => {
+                self.compile_expr(a, spill_idx)?;
+                self.emit(0x1E27_0000); // FMOV s0, w0
+                self.emit(0x9E39_0000); // FCVTZU x0, s0 (saturates <=0 & NaN to 0)
+                Ok(())
+            }
+            Expr::ArenaLoad32(idx) => {
+                self.compile_expr(idx, spill_idx)?;
+                self.emit_and_arena_u32(1, 0);
+                self.emit_ldr_uoff(14, 20, 4); // x14 = vtable.arena ([x20, #32])
+                self.emit_ldr_idx4(0, 14, 1);
+                Ok(())
+            }
+            Expr::ArenaStore32(idx, val) => {
+                self.compile_expr(idx, spill_idx)?;
+                self.emit_str_uoff(0, 31, spill_idx);
+                self.compile_expr(val, spill_idx + 1)?;
+                self.emit(0x2A00_03E0); // MOV w0, w0 (zero-extend low 32 bits)
+                self.emit_ldr_uoff(1, 31, spill_idx);
+                self.emit_and_arena_u32(1, 1);
+                self.emit_ldr_uoff(14, 20, 4); // x14 = vtable.arena ([x20, #32])
+                self.emit_str_idx4(0, 14, 1);
+                Ok(())
+            }
+            Expr::WeightLoad32(idx) => {
+                self.compile_expr(idx, spill_idx)?;
+                self.emit_ldr_uoff(14, 20, 5); // x14 = vtable.weights ([x20, #40])
+                self.emit_ldr_idx4(0, 14, 0);
+                Ok(())
+            }
+            Expr::InLoad32(idx) => {
+                self.compile_expr(idx, spill_idx)?;
+                self.emit_ldr_uoff(14, 20, 6); // x14 = vtable.in_ptr ([x20, #48])
+                self.emit_ldr_idx4(0, 14, 0);
+                Ok(())
+            }
+            Expr::OutStore32(idx, val) => {
+                self.compile_expr(idx, spill_idx)?;
+                self.emit_str_uoff(0, 31, spill_idx);
+                self.compile_expr(val, spill_idx + 1)?;
+                self.emit(0x2A00_03E0); // MOV w0, w0
+                self.emit_ldr_uoff(1, 31, spill_idx);
+                self.emit_ldr_uoff(14, 20, 7); // x14 = vtable.out_ptr ([x20, #56])
+                self.emit_str_idx4(0, 14, 1);
+                Ok(())
+            }
+            Expr::F32DotW(n, wi, ai) | Expr::F32DotA(n, wi, ai) => {
+                let is_w = matches!(expr, Expr::F32DotW(_, _, _));
+                self.compile_expr(n, spill_idx)?;
+                self.emit_str_uoff(0, 31, spill_idx);
+                self.compile_expr(wi, spill_idx + 1)?;
+                self.emit_str_uoff(0, 31, spill_idx + 1);
+                self.compile_expr(ai, spill_idx + 2)?;
+                self.emit_and_arena_u32(13, 0); // x13 = ai & 0x1FFFFF
+                self.emit_ldr_uoff(12, 31, spill_idx + 1); // x12 = wi/a1
+                self.emit_ldr_uoff(11, 31, spill_idx); // x11 = n
+                self.emit_ldr_uoff(14, 20, 4); // x14 = arena
+                if is_w {
+                    self.emit_ldr_uoff(15, 20, 5); // x15 = weights
+                    self.emit_add_lsl2(9, 15, 12); // x9 = weights + wi*4
+                } else {
+                    self.emit_and_arena_u32(12, 12);
+                    self.emit_add_lsl2(9, 14, 12); // x9 = arena + a1*4
+                }
+                self.emit_add_lsl2(10, 14, 13); // x10 = arena + ai*4
+                // 4-wide NEON FMLA loop
+                self.emit(0x4F00_0400); // MOVI v0.4s, #0
+                self.emit(0xD342_FC00 | (11 << 5) | 12); // LSR x12, x11, #2 (chunks)
+                let skip_vec = self.emit_cbz_placeholder(12);
+                let vloop = self.words.len();
+                self.emit(0x3CC1_0521); // LDR q1, [x9], #16
+                self.emit(0x3CC1_0542); // LDR q2, [x10], #16
+                self.emit(0x4E22_CC20); // FMLA v0.4s, v1.4s, v2.4s
+                self.emit_sub_imm(12, 12, 1);
+                let back_vec = (vloop as isize) - (self.words.len() as isize);
+                self.emit(0xB500_0000 | (((back_vec as u32) & 0x7FFFF) << 5) | 12); // CBNZ x12, vloop
+                self.patch_cb(skip_vec);
+                // Pairwise reduce: (acc[0]+acc[1]) + (acc[2]+acc[3])
+                self.emit(0x6E20_D400); // FADDP v0.4s, v0.4s, v0.4s
+                self.emit(0x7E30_D800); // FADDP s0, v0.2s
+                // Scalar FMA tail (n & 3)
+                self.emit(0x9240_0400 | (11 << 5) | 12); // AND x12, x11, #3
+                let skip_tail = self.emit_cbz_placeholder(12);
+                let tloop = self.words.len();
+                self.emit(0xBC40_4521); // LDR s1, [x9], #4
+                self.emit(0xBC40_4542); // LDR s2, [x10], #4
+                self.emit(0x1F02_0020); // FMADD s0, s1, s2, s0
+                self.emit_sub_imm(12, 12, 1);
+                let back_tail = (tloop as isize) - (self.words.len() as isize);
+                self.emit(0xB500_0000 | (((back_tail as u32) & 0x7FFFF) << 5) | 12); // CBNZ x12, tloop
+                self.patch_cb(skip_tail);
+                self.emit(0x1E26_0000); // FMOV w0, s0
                 Ok(())
             }
             Expr::Lam(_, _, _) => Err("unexpected nested lambda in ARM64 JIT".to_string()),

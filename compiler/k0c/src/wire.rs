@@ -226,6 +226,31 @@ fn encode_expr_into(expr: &Expr, out: &mut Vec<u8>) {
             encode_expr_into(init, out);
             encode_expr_into(body, out);
         }
+        Expr::FAdd(a, b) => { out.push(25); encode_expr_into(a, out); encode_expr_into(b, out); }
+        Expr::FSub(a, b) => { out.push(26); encode_expr_into(a, out); encode_expr_into(b, out); }
+        Expr::FMul(a, b) => { out.push(27); encode_expr_into(a, out); encode_expr_into(b, out); }
+        Expr::FDiv(a, b) => { out.push(28); encode_expr_into(a, out); encode_expr_into(b, out); }
+        Expr::FSqrt(a) => { out.push(29); encode_expr_into(a, out); }
+        Expr::FLt(a, b) => { out.push(30); encode_expr_into(a, out); encode_expr_into(b, out); }
+        Expr::FFromI(a) => { out.push(31); encode_expr_into(a, out); }
+        Expr::FToI(a) => { out.push(32); encode_expr_into(a, out); }
+        Expr::ArenaLoad32(i) => { out.push(33); encode_expr_into(i, out); }
+        Expr::ArenaStore32(i, v) => { out.push(34); encode_expr_into(i, out); encode_expr_into(v, out); }
+        Expr::WeightLoad32(i) => { out.push(35); encode_expr_into(i, out); }
+        Expr::InLoad32(i) => { out.push(36); encode_expr_into(i, out); }
+        Expr::OutStore32(i, v) => { out.push(37); encode_expr_into(i, out); encode_expr_into(v, out); }
+        Expr::F32DotW(n, wi, ai) => {
+            out.push(38);
+            encode_expr_into(n, out);
+            encode_expr_into(wi, out);
+            encode_expr_into(ai, out);
+        }
+        Expr::F32DotA(n, a1, a2) => {
+            out.push(39);
+            encode_expr_into(n, out);
+            encode_expr_into(a1, out);
+            encode_expr_into(a2, out);
+        }
     }
 }
 
@@ -329,6 +354,31 @@ fn decode_expr_at(bytes: &[u8], pos: &mut usize) -> Result<Expr, String> {
             let i = decode_expr_at(bytes, pos)?;
             let v = decode_expr_at(bytes, pos)?;
             Ok(Expr::ArenaStore8(Box::new(i), Box::new(v)))
+        }
+        25 => { let a = decode_expr_at(bytes, pos)?; let b = decode_expr_at(bytes, pos)?; Ok(Expr::FAdd(Box::new(a), Box::new(b))) }
+        26 => { let a = decode_expr_at(bytes, pos)?; let b = decode_expr_at(bytes, pos)?; Ok(Expr::FSub(Box::new(a), Box::new(b))) }
+        27 => { let a = decode_expr_at(bytes, pos)?; let b = decode_expr_at(bytes, pos)?; Ok(Expr::FMul(Box::new(a), Box::new(b))) }
+        28 => { let a = decode_expr_at(bytes, pos)?; let b = decode_expr_at(bytes, pos)?; Ok(Expr::FDiv(Box::new(a), Box::new(b))) }
+        29 => { let a = decode_expr_at(bytes, pos)?; Ok(Expr::FSqrt(Box::new(a))) }
+        30 => { let a = decode_expr_at(bytes, pos)?; let b = decode_expr_at(bytes, pos)?; Ok(Expr::FLt(Box::new(a), Box::new(b))) }
+        31 => { let a = decode_expr_at(bytes, pos)?; Ok(Expr::FFromI(Box::new(a))) }
+        32 => { let a = decode_expr_at(bytes, pos)?; Ok(Expr::FToI(Box::new(a))) }
+        33 => { let i = decode_expr_at(bytes, pos)?; Ok(Expr::ArenaLoad32(Box::new(i))) }
+        34 => { let i = decode_expr_at(bytes, pos)?; let v = decode_expr_at(bytes, pos)?; Ok(Expr::ArenaStore32(Box::new(i), Box::new(v))) }
+        35 => { let i = decode_expr_at(bytes, pos)?; Ok(Expr::WeightLoad32(Box::new(i))) }
+        36 => { let i = decode_expr_at(bytes, pos)?; Ok(Expr::InLoad32(Box::new(i))) }
+        37 => { let i = decode_expr_at(bytes, pos)?; let v = decode_expr_at(bytes, pos)?; Ok(Expr::OutStore32(Box::new(i), Box::new(v))) }
+        38 => {
+            let n = decode_expr_at(bytes, pos)?;
+            let wi = decode_expr_at(bytes, pos)?;
+            let ai = decode_expr_at(bytes, pos)?;
+            Ok(Expr::F32DotW(Box::new(n), Box::new(wi), Box::new(ai)))
+        }
+        39 => {
+            let n = decode_expr_at(bytes, pos)?;
+            let a1 = decode_expr_at(bytes, pos)?;
+            let a2 = decode_expr_at(bytes, pos)?;
+            Ok(Expr::F32DotA(Box::new(n), Box::new(a1), Box::new(a2)))
         }
         19 => {
             let n = decode_expr_at(bytes, pos)?;

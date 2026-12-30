@@ -3,6 +3,7 @@ use crate::ast::{Event, Expr};
 pub const ARENA_LEN: usize = 1 << 20;
 pub const ARENA_MASK: usize = ARENA_LEN - 1;
 pub const ARENA_BYTE_MASK: usize = (ARENA_LEN * 8) - 1;
+pub const ARENA_U32_MASK: usize = (ARENA_LEN * 2) - 1;
 
 #[derive(Debug, Clone)]
 pub enum Instr {
@@ -31,6 +32,21 @@ pub enum Instr {
     ArenaStore8,
     ArenaDot,
     WhileBounded(Vec<Instr>),
+    FAdd,
+    FSub,
+    FMul,
+    FDiv,
+    FSqrt,
+    FLt,
+    FFromI,
+    FToI,
+    ArenaLoad32,
+    ArenaStore32,
+    WeightLoad32,
+    InLoad32,
+    OutStore32,
+    F32DotW,
+    F32DotA,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -73,6 +89,21 @@ impl PartialEq for Instr {
             (Instr::ArenaStore8, Instr::ArenaStore8) => true,
             (Instr::ArenaDot, Instr::ArenaDot) => true,
             (Instr::WhileBounded(b1), Instr::WhileBounded(b2)) => b1 == b2,
+            (Instr::FAdd, Instr::FAdd) => true,
+            (Instr::FSub, Instr::FSub) => true,
+            (Instr::FMul, Instr::FMul) => true,
+            (Instr::FDiv, Instr::FDiv) => true,
+            (Instr::FSqrt, Instr::FSqrt) => true,
+            (Instr::FLt, Instr::FLt) => true,
+            (Instr::FFromI, Instr::FFromI) => true,
+            (Instr::FToI, Instr::FToI) => true,
+            (Instr::ArenaLoad32, Instr::ArenaLoad32) => true,
+            (Instr::ArenaStore32, Instr::ArenaStore32) => true,
+            (Instr::WeightLoad32, Instr::WeightLoad32) => true,
+            (Instr::InLoad32, Instr::InLoad32) => true,
+            (Instr::OutStore32, Instr::OutStore32) => true,
+            (Instr::F32DotW, Instr::F32DotW) => true,
+            (Instr::F32DotA, Instr::F32DotA) => true,
             _ => false,
         }
     }
@@ -208,6 +239,92 @@ pub fn compile(expr: &Expr) -> Vec<Instr> {
             out.push(Instr::WhileBounded(compile(body)));
             out
         }
+        Expr::FAdd(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::FAdd);
+            out
+        }
+        Expr::FSub(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::FSub);
+            out
+        }
+        Expr::FMul(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::FMul);
+            out
+        }
+        Expr::FDiv(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::FDiv);
+            out
+        }
+        Expr::FSqrt(a) => {
+            let mut out = compile(a);
+            out.push(Instr::FSqrt);
+            out
+        }
+        Expr::FLt(a, b) => {
+            let mut out = compile(a);
+            out.extend(compile(b));
+            out.push(Instr::FLt);
+            out
+        }
+        Expr::FFromI(a) => {
+            let mut out = compile(a);
+            out.push(Instr::FFromI);
+            out
+        }
+        Expr::FToI(a) => {
+            let mut out = compile(a);
+            out.push(Instr::FToI);
+            out
+        }
+        Expr::ArenaLoad32(i) => {
+            let mut out = compile(i);
+            out.push(Instr::ArenaLoad32);
+            out
+        }
+        Expr::ArenaStore32(i, v) => {
+            let mut out = compile(i);
+            out.extend(compile(v));
+            out.push(Instr::ArenaStore32);
+            out
+        }
+        Expr::WeightLoad32(i) => {
+            let mut out = compile(i);
+            out.push(Instr::WeightLoad32);
+            out
+        }
+        Expr::InLoad32(i) => {
+            let mut out = compile(i);
+            out.push(Instr::InLoad32);
+            out
+        }
+        Expr::OutStore32(i, v) => {
+            let mut out = compile(i);
+            out.extend(compile(v));
+            out.push(Instr::OutStore32);
+            out
+        }
+        Expr::F32DotW(n, wi, ai) => {
+            let mut out = compile(n);
+            out.extend(compile(wi));
+            out.extend(compile(ai));
+            out.push(Instr::F32DotW);
+            out
+        }
+        Expr::F32DotA(n, a1, a2) => {
+            let mut out = compile(n);
+            out.extend(compile(a1));
+            out.extend(compile(a2));
+            out.push(Instr::F32DotA);
+            out
+        }
     }
 }
 
@@ -224,6 +341,28 @@ pub fn code_size(code: &[Instr]) -> usize {
     count
 }
 
+#[inline]
+fn arena_read_f32_bits(arena: &[u64], idx: usize) -> u32 {
+    let i = idx & ARENA_U32_MASK;
+    let w = i >> 1;
+    let sh = (i & 1) * 32;
+    if w < arena.len() {
+        ((arena[w] >> sh) & 0xFFFF_FFFF) as u32
+    } else {
+        0
+    }
+}
+
+#[inline]
+fn arena_write_f32_bits(arena: &mut [u64], idx: usize, val: u32) {
+    let i = idx & ARENA_U32_MASK;
+    let w = i >> 1;
+    let sh = (i & 1) * 32;
+    if w < arena.len() {
+        arena[w] = (arena[w] & !(0xFFFF_FFFFu64 << sh)) | ((val as u64) << sh);
+    }
+}
+
 fn vm_exec(
     oracle: &dyn Fn(u64) -> u64,
     fuel: &mut u64,
@@ -233,6 +372,9 @@ fn vm_exec(
     stk: &mut Vec<Val>,
     mem: &mut [u64; 256],
     arena: &mut [u64],
+    weights: &[u32],
+    in_buf: &[u32],
+    out_buf: &mut [u32],
     log: &mut Vec<Event>,
 ) -> Option<()> {
     if *fuel == 0 {
@@ -317,7 +459,7 @@ fn vm_exec(
                 };
                 cenv.push(arg);
                 let mut sub_stk = Vec::with_capacity(4);
-                vm_exec(oracle, fuel, fuel_exhausted, &cenv, &body, &mut sub_stk, mem, arena, log)?;
+                vm_exec(oracle, fuel, fuel_exhausted, &cenv, &body, &mut sub_stk, mem, arena, weights, in_buf, out_buf, log)?;
                 if sub_stk.len() != 1 {
                     return None;
                 }
@@ -364,7 +506,7 @@ fn vm_exec(
                     *fuel -= 1;
                     *sub_env.last_mut()? = Val::Nat(acc);
                     sub_stk.clear();
-                    vm_exec(oracle, fuel, fuel_exhausted, &sub_env, body, &mut sub_stk, mem, arena, log)?;
+                    vm_exec(oracle, fuel, fuel_exhausted, &sub_env, body, &mut sub_stk, mem, arena, weights, in_buf, out_buf, log)?;
                     acc = match sub_stk.as_slice() {
                         [Val::Nat(next_acc)] => *next_acc,
                         _ => return None,
@@ -571,13 +713,163 @@ fn vm_exec(
                     *fuel -= 1;
                     *sub_env.last_mut()? = Val::Nat(acc);
                     sub_stk.clear();
-                    vm_exec(oracle, fuel, fuel_exhausted, &sub_env, body, &mut sub_stk, mem, arena, log)?;
+                    vm_exec(oracle, fuel, fuel_exhausted, &sub_env, body, &mut sub_stk, mem, arena, weights, in_buf, out_buf, log)?;
                     acc = match sub_stk.as_slice() {
                         [Val::Nat(next_acc)] => *next_acc,
                         _ => return None,
                     };
                 }
                 stk.push(Val::Nat(acc));
+                pc += 1;
+            }
+            Instr::FAdd => {
+                let b = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                let a = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                stk.push(Val::Nat((a + b).to_bits() as u64));
+                pc += 1;
+            }
+            Instr::FSub => {
+                let b = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                let a = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                stk.push(Val::Nat((a - b).to_bits() as u64));
+                pc += 1;
+            }
+            Instr::FMul => {
+                let b = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                let a = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                stk.push(Val::Nat((a * b).to_bits() as u64));
+                pc += 1;
+            }
+            Instr::FDiv => {
+                let b = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                let a = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                stk.push(Val::Nat((a / b).to_bits() as u64));
+                pc += 1;
+            }
+            Instr::FSqrt => {
+                let a = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                stk.push(Val::Nat(a.sqrt().to_bits() as u64));
+                pc += 1;
+            }
+            Instr::FLt => {
+                let b = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                let a = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                stk.push(Val::Nat(if a < b { 1 } else { 0 }));
+                pc += 1;
+            }
+            Instr::FFromI => {
+                let a = match stk.pop()? { Val::Nat(v) => v, _ => return None };
+                stk.push(Val::Nat((a as f32).to_bits() as u64));
+                pc += 1;
+            }
+            Instr::FToI => {
+                let f = match stk.pop()? { Val::Nat(v) => f32::from_bits(v as u32), _ => return None };
+                let out = if f.is_nan() || f <= 0.0 {
+                    0u64
+                } else if f >= (u64::MAX as f32) {
+                    u64::MAX
+                } else {
+                    f as u64
+                };
+                stk.push(Val::Nat(out));
+                pc += 1;
+            }
+            Instr::ArenaLoad32 => {
+                let idx = match stk.pop()? { Val::Nat(i) => i as usize, _ => return None };
+                stk.push(Val::Nat(arena_read_f32_bits(arena, idx) as u64));
+                pc += 1;
+            }
+            Instr::ArenaStore32 => {
+                let val = match stk.pop()? { Val::Nat(v) => v as u32, _ => return None };
+                let idx = match stk.pop()? { Val::Nat(i) => i as usize, _ => return None };
+                arena_write_f32_bits(arena, idx, val);
+                stk.push(Val::Nat(val as u64));
+                pc += 1;
+            }
+            Instr::WeightLoad32 => {
+                let idx = match stk.pop()? { Val::Nat(i) => i as usize, _ => return None };
+                let bits = weights.get(idx).copied().unwrap_or(0);
+                stk.push(Val::Nat(bits as u64));
+                pc += 1;
+            }
+            Instr::InLoad32 => {
+                let idx = match stk.pop()? { Val::Nat(i) => i as usize, _ => return None };
+                let bits = in_buf.get(idx).copied().unwrap_or(0);
+                stk.push(Val::Nat(bits as u64));
+                pc += 1;
+            }
+            Instr::OutStore32 => {
+                let val = match stk.pop()? { Val::Nat(v) => v as u32, _ => return None };
+                let idx = match stk.pop()? { Val::Nat(i) => i as usize, _ => return None };
+                if let Some(slot) = out_buf.get_mut(idx) {
+                    *slot = val;
+                }
+                stk.push(Val::Nat(val as u64));
+                pc += 1;
+            }
+            Instr::F32DotW => {
+                let ai = match stk.pop()? { Val::Nat(x) => x as usize, _ => return None };
+                let wi = match stk.pop()? { Val::Nat(w) => w as usize, _ => return None };
+                let n = match stk.pop()? { Val::Nat(k) => k as usize, _ => return None };
+                let cost = n.max(1) as u64;
+                *fuel = match fuel.checked_sub(cost) {
+                    Some(rem) => rem,
+                    None => {
+                        *fuel = 0;
+                        *fuel_exhausted = true;
+                        return None;
+                    }
+                };
+                // 4-lane FMA accumulator + pairwise reduction + scalar FMA tail (0-ULP match to ARM64 NEON FMLA)
+                let mut acc = [0.0f32; 4];
+                let chunks = n / 4;
+                for c in 0..chunks {
+                    let base = c * 4;
+                    for lane in 0..4 {
+                        let wv = f32::from_bits(weights.get(wi + base + lane).copied().unwrap_or(0));
+                        let av = f32::from_bits(arena_read_f32_bits(arena, ai + base + lane));
+                        acc[lane] = wv.mul_add(av, acc[lane]);
+                    }
+                }
+                let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+                for k in (chunks * 4)..n {
+                    let wv = f32::from_bits(weights.get(wi + k).copied().unwrap_or(0));
+                    let av = f32::from_bits(arena_read_f32_bits(arena, ai + k));
+                    sum = wv.mul_add(av, sum);
+                }
+                stk.push(Val::Nat(sum.to_bits() as u64));
+                pc += 1;
+            }
+            Instr::F32DotA => {
+                let a2 = match stk.pop()? { Val::Nat(x) => x as usize, _ => return None };
+                let a1 = match stk.pop()? { Val::Nat(w) => w as usize, _ => return None };
+                let n = match stk.pop()? { Val::Nat(k) => k as usize, _ => return None };
+                let cost = n.max(1) as u64;
+                *fuel = match fuel.checked_sub(cost) {
+                    Some(rem) => rem,
+                    None => {
+                        *fuel = 0;
+                        *fuel_exhausted = true;
+                        return None;
+                    }
+                };
+                let mut acc = [0.0f32; 4];
+                let chunks = n / 4;
+                for c in 0..chunks {
+                    let base = c * 4;
+                    for lane in 0..4 {
+                        let v1 = f32::from_bits(arena_read_f32_bits(arena, a1 + base + lane));
+                        let v2 = f32::from_bits(arena_read_f32_bits(arena, a2 + base + lane));
+                        acc[lane] = v1.mul_add(v2, acc[lane]);
+                    }
+                }
+                let mut sum = (acc[0] + acc[1]) + (acc[2] + acc[3]);
+                for k in (chunks * 4)..n {
+                    let v1 = f32::from_bits(arena_read_f32_bits(arena, a1 + k));
+                    let v2 = f32::from_bits(arena_read_f32_bits(arena, a2 + k));
+                    sum = v1.mul_add(v2, sum);
+                }
+                stk.push(Val::Nat(sum.to_bits() as u64));
                 pc += 1;
             }
         }
@@ -602,6 +894,19 @@ pub fn run_with_mem_arena_checked(
     mem: &mut [u64; 256],
     arena: &mut [u64],
 ) -> Result<(Val, Vec<Event>), VmError> {
+    run_with_dsp(fuel, code, oracle, mem, arena, &[], &[], &mut [])
+}
+
+pub fn run_with_dsp(
+    fuel: usize,
+    code: &[Instr],
+    oracle: &dyn Fn(u64) -> u64,
+    mem: &mut [u64; 256],
+    arena: &mut [u64],
+    weights: &[u32],
+    in_buf: &[u32],
+    out_buf: &mut [u32],
+) -> Result<(Val, Vec<Event>), VmError> {
     let mut stk = Vec::with_capacity(8);
     let mut log = Vec::new();
     let mut fuel = fuel as u64;
@@ -615,6 +920,9 @@ pub fn run_with_mem_arena_checked(
         &mut stk,
         mem,
         arena,
+        weights,
+        in_buf,
+        out_buf,
         &mut log,
     )
     .is_none()

@@ -833,6 +833,21 @@ impl SsaBuilder {
                 Ok(acc_p)
             }
             Expr::Lam(_, _, _) => Err("unexpected nested lambda in SSA lowering".to_string()),
+            Expr::FAdd(_, _)
+            | Expr::FSub(_, _)
+            | Expr::FMul(_, _)
+            | Expr::FDiv(_, _)
+            | Expr::FSqrt(_)
+            | Expr::FLt(_, _)
+            | Expr::FFromI(_)
+            | Expr::FToI(_)
+            | Expr::ArenaLoad32(_)
+            | Expr::ArenaStore32(_, _)
+            | Expr::WeightLoad32(_)
+            | Expr::InLoad32(_)
+            | Expr::OutStore32(_, _)
+            | Expr::F32DotW(_, _, _)
+            | Expr::F32DotA(_, _, _) => Err("FP32/DSP ops use tree/NEON backend".to_string()),
         }
     }
 }
@@ -845,9 +860,27 @@ fn is_ssa_mem2reg_safe(e: &Expr) -> bool {
         }
         Expr::Load(idx) => matches!(idx.as_ref(), Expr::Lit(_)),
         Expr::Store(idx, val) => matches!(idx.as_ref(), Expr::Lit(_)) && is_ssa_mem2reg_safe(val),
-        Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) => is_ssa_mem2reg_safe(idx),
-        Expr::ArenaStore(idx, val) | Expr::ArenaStore8(idx, val) => is_ssa_mem2reg_safe(idx) && is_ssa_mem2reg_safe(val),
-        Expr::ArenaDot(a, b, c) | Expr::Ifz(a, b, c) => {
+        Expr::ArenaLoad(idx)
+        | Expr::ArenaLoad8(idx)
+        | Expr::FSqrt(idx)
+        | Expr::FFromI(idx)
+        | Expr::FToI(idx)
+        | Expr::ArenaLoad32(idx)
+        | Expr::WeightLoad32(idx)
+        | Expr::InLoad32(idx) => is_ssa_mem2reg_safe(idx),
+        Expr::ArenaStore(idx, val)
+        | Expr::ArenaStore8(idx, val)
+        | Expr::FAdd(idx, val)
+        | Expr::FSub(idx, val)
+        | Expr::FMul(idx, val)
+        | Expr::FDiv(idx, val)
+        | Expr::FLt(idx, val)
+        | Expr::ArenaStore32(idx, val)
+        | Expr::OutStore32(idx, val) => is_ssa_mem2reg_safe(idx) && is_ssa_mem2reg_safe(val),
+        Expr::ArenaDot(a, b, c)
+        | Expr::F32DotW(a, b, c)
+        | Expr::F32DotA(a, b, c)
+        | Expr::Ifz(a, b, c) => {
             is_ssa_mem2reg_safe(a) && is_ssa_mem2reg_safe(b) && is_ssa_mem2reg_safe(c)
         }
         Expr::Add(a, b)
@@ -879,9 +912,25 @@ fn collect_const_mem_slots(e: &Expr) -> Vec<(u32, bool)> {
                     map.insert((*k & 255) as u32, true);
                 }
             }
-            Expr::ArenaLoad(idx) | Expr::ArenaLoad8(idx) | Expr::Emit(_, idx) | Expr::Lam(_, _, idx) => go(idx, map),
+            Expr::ArenaLoad(idx)
+            | Expr::ArenaLoad8(idx)
+            | Expr::FSqrt(idx)
+            | Expr::FFromI(idx)
+            | Expr::FToI(idx)
+            | Expr::ArenaLoad32(idx)
+            | Expr::WeightLoad32(idx)
+            | Expr::InLoad32(idx)
+            | Expr::Emit(_, idx)
+            | Expr::Lam(_, _, idx) => go(idx, map),
             Expr::ArenaStore(a, b)
             | Expr::ArenaStore8(a, b)
+            | Expr::FAdd(a, b)
+            | Expr::FSub(a, b)
+            | Expr::FMul(a, b)
+            | Expr::FDiv(a, b)
+            | Expr::FLt(a, b)
+            | Expr::ArenaStore32(a, b)
+            | Expr::OutStore32(a, b)
             | Expr::Add(a, b)
             | Expr::Sub(a, b)
             | Expr::Mul(a, b)
@@ -897,6 +946,8 @@ fn collect_const_mem_slots(e: &Expr) -> Vec<(u32, bool)> {
             }
             Expr::Ifz(a, b, c)
             | Expr::ArenaDot(a, b, c)
+            | Expr::F32DotW(a, b, c)
+            | Expr::F32DotA(a, b, c)
             | Expr::Loop(a, b, c)
             | Expr::WhileBounded(a, b, c) => {
                 go(a, map);

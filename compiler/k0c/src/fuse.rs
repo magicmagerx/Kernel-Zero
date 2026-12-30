@@ -76,6 +76,21 @@ pub fn rewrite_recv_to_var0(expr: &Expr, ch: u64, depth: u64) -> Expr {
             Box::new(rewrite_recv_to_var0(i, ch, depth)),
             Box::new(rewrite_recv_to_var0(v, ch, depth)),
         ),
+        Expr::FAdd(a, b) => Expr::FAdd(Box::new(rewrite_recv_to_var0(a, ch, depth)), Box::new(rewrite_recv_to_var0(b, ch, depth))),
+        Expr::FSub(a, b) => Expr::FSub(Box::new(rewrite_recv_to_var0(a, ch, depth)), Box::new(rewrite_recv_to_var0(b, ch, depth))),
+        Expr::FMul(a, b) => Expr::FMul(Box::new(rewrite_recv_to_var0(a, ch, depth)), Box::new(rewrite_recv_to_var0(b, ch, depth))),
+        Expr::FDiv(a, b) => Expr::FDiv(Box::new(rewrite_recv_to_var0(a, ch, depth)), Box::new(rewrite_recv_to_var0(b, ch, depth))),
+        Expr::FSqrt(a) => Expr::FSqrt(Box::new(rewrite_recv_to_var0(a, ch, depth))),
+        Expr::FLt(a, b) => Expr::FLt(Box::new(rewrite_recv_to_var0(a, ch, depth)), Box::new(rewrite_recv_to_var0(b, ch, depth))),
+        Expr::FFromI(a) => Expr::FFromI(Box::new(rewrite_recv_to_var0(a, ch, depth))),
+        Expr::FToI(a) => Expr::FToI(Box::new(rewrite_recv_to_var0(a, ch, depth))),
+        Expr::ArenaLoad32(i) => Expr::ArenaLoad32(Box::new(rewrite_recv_to_var0(i, ch, depth))),
+        Expr::ArenaStore32(i, v) => Expr::ArenaStore32(Box::new(rewrite_recv_to_var0(i, ch, depth)), Box::new(rewrite_recv_to_var0(v, ch, depth))),
+        Expr::WeightLoad32(i) => Expr::WeightLoad32(Box::new(rewrite_recv_to_var0(i, ch, depth))),
+        Expr::InLoad32(i) => Expr::InLoad32(Box::new(rewrite_recv_to_var0(i, ch, depth))),
+        Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(rewrite_recv_to_var0(i, ch, depth)), Box::new(rewrite_recv_to_var0(v, ch, depth))),
+        Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(rewrite_recv_to_var0(n, ch, depth)), Box::new(rewrite_recv_to_var0(wi, ch, depth)), Box::new(rewrite_recv_to_var0(ai, ch, depth))),
+        Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(rewrite_recv_to_var0(n, ch, depth)), Box::new(rewrite_recv_to_var0(a1, ch, depth)), Box::new(rewrite_recv_to_var0(a2, ch, depth))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(rewrite_recv_to_var0(n, ch, depth)),
             Box::new(rewrite_recv_to_var0(wb, ch, depth)),
@@ -161,6 +176,21 @@ pub fn rewrite_emit_to_val(expr: &Expr, ch: u64) -> Expr {
             Box::new(rewrite_emit_to_val(i, ch)),
             Box::new(rewrite_emit_to_val(v, ch)),
         ),
+        Expr::FAdd(a, b) => Expr::FAdd(Box::new(rewrite_emit_to_val(a, ch)), Box::new(rewrite_emit_to_val(b, ch))),
+        Expr::FSub(a, b) => Expr::FSub(Box::new(rewrite_emit_to_val(a, ch)), Box::new(rewrite_emit_to_val(b, ch))),
+        Expr::FMul(a, b) => Expr::FMul(Box::new(rewrite_emit_to_val(a, ch)), Box::new(rewrite_emit_to_val(b, ch))),
+        Expr::FDiv(a, b) => Expr::FDiv(Box::new(rewrite_emit_to_val(a, ch)), Box::new(rewrite_emit_to_val(b, ch))),
+        Expr::FSqrt(a) => Expr::FSqrt(Box::new(rewrite_emit_to_val(a, ch))),
+        Expr::FLt(a, b) => Expr::FLt(Box::new(rewrite_emit_to_val(a, ch)), Box::new(rewrite_emit_to_val(b, ch))),
+        Expr::FFromI(a) => Expr::FFromI(Box::new(rewrite_emit_to_val(a, ch))),
+        Expr::FToI(a) => Expr::FToI(Box::new(rewrite_emit_to_val(a, ch))),
+        Expr::ArenaLoad32(i) => Expr::ArenaLoad32(Box::new(rewrite_emit_to_val(i, ch))),
+        Expr::ArenaStore32(i, v) => Expr::ArenaStore32(Box::new(rewrite_emit_to_val(i, ch)), Box::new(rewrite_emit_to_val(v, ch))),
+        Expr::WeightLoad32(i) => Expr::WeightLoad32(Box::new(rewrite_emit_to_val(i, ch))),
+        Expr::InLoad32(i) => Expr::InLoad32(Box::new(rewrite_emit_to_val(i, ch))),
+        Expr::OutStore32(i, v) => Expr::OutStore32(Box::new(rewrite_emit_to_val(i, ch)), Box::new(rewrite_emit_to_val(v, ch))),
+        Expr::F32DotW(n, wi, ai) => Expr::F32DotW(Box::new(rewrite_emit_to_val(n, ch)), Box::new(rewrite_emit_to_val(wi, ch)), Box::new(rewrite_emit_to_val(ai, ch))),
+        Expr::F32DotA(n, a1, a2) => Expr::F32DotA(Box::new(rewrite_emit_to_val(n, ch)), Box::new(rewrite_emit_to_val(a1, ch)), Box::new(rewrite_emit_to_val(a2, ch))),
         Expr::ArenaDot(n, wb, xb) => Expr::ArenaDot(
             Box::new(rewrite_emit_to_val(n, ch)),
             Box::new(rewrite_emit_to_val(wb, ch)),
@@ -192,9 +222,25 @@ pub fn max_spill_depth(expr: &Expr) -> usize {
         | Expr::Bor(e1, e2)
         | Expr::Shr(e1, e2)
         | Expr::Div(e1, e2)
-        | Expr::Mod(e1, e2) => max_spill_depth(e1).max(1 + max_spill_depth(e2)),
+        | Expr::Mod(e1, e2)
+        | Expr::FAdd(e1, e2)
+        | Expr::FSub(e1, e2)
+        | Expr::FMul(e1, e2)
+        | Expr::FDiv(e1, e2)
+        | Expr::FLt(e1, e2)
+        | Expr::ArenaStore32(e1, e2)
+        | Expr::OutStore32(e1, e2) => max_spill_depth(e1).max(1 + max_spill_depth(e2)),
         Expr::Ifz(c, t, f) => max_spill_depth(c).max(max_spill_depth(t)).max(max_spill_depth(f)),
-        Expr::Emit(_, e) | Expr::Load(e) | Expr::ArenaLoad(e) | Expr::ArenaLoad8(e) => max_spill_depth(e),
+        Expr::Emit(_, e)
+        | Expr::Load(e)
+        | Expr::ArenaLoad(e)
+        | Expr::ArenaLoad8(e)
+        | Expr::FSqrt(e)
+        | Expr::FFromI(e)
+        | Expr::FToI(e)
+        | Expr::ArenaLoad32(e)
+        | Expr::WeightLoad32(e)
+        | Expr::InLoad32(e) => max_spill_depth(e),
         Expr::App(f, a) => match f.as_ref() {
             Expr::Lam(_, _, body) => max_spill_depth(a).max(1 + max_spill_depth(body)),
             _ => 0,
@@ -202,7 +248,7 @@ pub fn max_spill_depth(expr: &Expr) -> usize {
         Expr::Loop(n, init, body) | Expr::WhileBounded(n, init, body) => max_spill_depth(n)
             .max(1 + max_spill_depth(init))
             .max(2 + max_spill_depth(body)),
-        Expr::ArenaDot(n, wb, xb) => max_spill_depth(n)
+        Expr::ArenaDot(n, wb, xb) | Expr::F32DotW(n, wb, xb) | Expr::F32DotA(n, wb, xb) => max_spill_depth(n)
             .max(1 + max_spill_depth(wb))
             .max(2 + max_spill_depth(xb)),
         Expr::Lam(_, _, _) => 0,

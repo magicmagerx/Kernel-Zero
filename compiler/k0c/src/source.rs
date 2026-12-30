@@ -571,6 +571,84 @@ impl<'a> SugarDesugarer<'a> {
             }
         }
 
+        // FP32 literal sugar: `f32#<float>` -> `#<u32_ieee754_bits>`
+        if self.rest().starts_with("f32#") {
+            self.pos += 4;
+            let start = self.pos;
+            let bytes = self.src.as_bytes();
+            while self.pos < bytes.len()
+                && !bytes[self.pos].is_ascii_whitespace()
+                && bytes[self.pos] != b';'
+                && bytes[self.pos] != b')'
+            {
+                self.pos += 1;
+            }
+            let raw = &self.src[start..self.pos];
+            let val: f32 = raw
+                .parse()
+                .map_err(|_| format!("invalid f32 literal 'f32#{raw}'"))?;
+            return Ok((format!("#{}", val.to_bits()), Eff::Pure));
+        }
+
+        // Ergonomic FP32 / NEON / DSP aliases
+        let fp_aliases_1: &[(&str, &str, Eff)] = &[
+            ("fsqrt", "FQ", Eff::Pure),
+            ("f32_from_u64", "FI", Eff::Pure),
+            ("u64_from_f32", "FU", Eff::Pure),
+            ("load32", "FL", Eff::State),
+            ("wload32", "FW", Eff::State),
+            ("inload32", "FN", Eff::State),
+        ];
+        for &(kw, core_op, base_eff) in fp_aliases_1 {
+            if self.rest().starts_with(kw) {
+                let after = self.src.as_bytes().get(self.pos + kw.len()).copied();
+                if after.is_some_and(|b| b.is_ascii_whitespace()) {
+                    self.pos += kw.len();
+                    let (a, e1) = self.desugar_expr()?;
+                    return Ok((format!("{core_op} {a}"), base_eff.join(e1)));
+                }
+            }
+        }
+        let fp_aliases_2: &[(&str, &str, Eff)] = &[
+            ("fadd", "F+", Eff::Pure),
+            ("fsub", "F-", Eff::Pure),
+            ("fmul", "F*", Eff::Pure),
+            ("fdiv", "F/", Eff::Pure),
+            ("flt", "F<", Eff::Pure),
+            ("store32", "FS", Eff::State),
+            ("outstore32", "FO", Eff::State),
+        ];
+        for &(kw, core_op, base_eff) in fp_aliases_2 {
+            if self.rest().starts_with(kw) {
+                let after = self.src.as_bytes().get(self.pos + kw.len()).copied();
+                if after.is_some_and(|b| b.is_ascii_whitespace()) {
+                    self.pos += kw.len();
+                    let (a, e1) = self.desugar_expr()?;
+                    let (b, e2) = self.desugar_expr()?;
+                    return Ok((format!("{core_op} {a} {b}"), base_eff.join(e1).join(e2)));
+                }
+            }
+        }
+        let fp_aliases_3: &[(&str, &str, Eff)] = &[
+            ("f32dot_w", "FD", Eff::State),
+            ("f32dot_a", "FA", Eff::State),
+        ];
+        for &(kw, core_op, base_eff) in fp_aliases_3 {
+            if self.rest().starts_with(kw) {
+                let after = self.src.as_bytes().get(self.pos + kw.len()).copied();
+                if after.is_some_and(|b| b.is_ascii_whitespace()) {
+                    self.pos += kw.len();
+                    let (a, e1) = self.desugar_expr()?;
+                    let (b, e2) = self.desugar_expr()?;
+                    let (c, e3) = self.desugar_expr()?;
+                    return Ok((
+                        format!("{core_op} {a} {b} {c}"),
+                        base_eff.join(e1).join(e2).join(e3),
+                    ));
+                }
+            }
+        }
+
         // Named variable reference from `let` scope
         if ch.is_ascii_alphabetic() || ch == '_' {
             let mut end = self.pos + ch.len_utf8();
@@ -682,6 +760,41 @@ impl<'a> SugarDesugarer<'a> {
                 let (d, e4) = self.desugar_expr()?;
                 Ok((format!("G {a} {b} {c} {d}"), e1.join(e2).join(e3).join(e4)))
             }
+            'F' => {
+                let sub = self
+                    .rest()
+                    .chars()
+                    .next()
+                    .ok_or_else(|| "unexpected end after 'F' opcode".to_string())?;
+                self.pos += sub.len_utf8();
+                match sub {
+                    'Q' | 'I' | 'U' => {
+                        let (a, e1) = self.desugar_expr()?;
+                        Ok((format!("F{sub} {a}"), e1))
+                    }
+                    'L' | 'W' | 'N' => {
+                        let (a, e1) = self.desugar_expr()?;
+                        Ok((format!("F{sub} {a}"), Eff::State.join(e1)))
+                    }
+                    '+' | '-' | '*' | '/' | '<' => {
+                        let (a, e1) = self.desugar_expr()?;
+                        let (b, e2) = self.desugar_expr()?;
+                        Ok((format!("F{sub} {a} {b}"), e1.join(e2)))
+                    }
+                    'S' | 'O' => {
+                        let (a, e1) = self.desugar_expr()?;
+                        let (b, e2) = self.desugar_expr()?;
+                        Ok((format!("F{sub} {a} {b}"), Eff::State.join(e1).join(e2)))
+                    }
+                    'D' | 'A' => {
+                        let (a, e1) = self.desugar_expr()?;
+                        let (b, e2) = self.desugar_expr()?;
+                        let (c, e3) = self.desugar_expr()?;
+                        Ok((format!("F{sub} {a} {b} {c}"), Eff::State.join(e1).join(e2).join(e3)))
+                    }
+                    _ => Err(format!("unknown 'F{sub}' opcode during sugar desugaring")),
+                }
+            }
             other => Err(format!("unexpected token '{other}' during sugar desugaring")),
         }
     }
@@ -693,6 +806,22 @@ fn desugar_surface_sugar(src: &str, lib: &LibPack) -> Result<String, String> {
         && !src.contains("let\n")
         && !src.contains("load8 ")
         && !src.contains("store8 ")
+        && !src.contains("f32#")
+        && !src.contains("fadd ")
+        && !src.contains("fsub ")
+        && !src.contains("fmul ")
+        && !src.contains("fdiv ")
+        && !src.contains("fsqrt ")
+        && !src.contains("flt ")
+        && !src.contains("f32_from_u64 ")
+        && !src.contains("u64_from_f32 ")
+        && !src.contains("load32 ")
+        && !src.contains("store32 ")
+        && !src.contains("wload32 ")
+        && !src.contains("inload32 ")
+        && !src.contains("outstore32 ")
+        && !src.contains("f32dot_w ")
+        && !src.contains("f32dot_a ")
     {
         return Ok(src.to_string());
     }

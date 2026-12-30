@@ -335,6 +335,83 @@ impl<'a> Parser<'a> {
                 let body = self.parse_expr()?;
                 Ok(Expr::WhileBounded(Box::new(n), Box::new(init), Box::new(body)))
             }
+            'F' => {
+                let sub = self.next_char()?;
+                match sub {
+                    '+' => {
+                        let a = self.parse_expr()?;
+                        let b = self.parse_expr()?;
+                        Ok(Expr::FAdd(Box::new(a), Box::new(b)))
+                    }
+                    '-' => {
+                        let a = self.parse_expr()?;
+                        let b = self.parse_expr()?;
+                        Ok(Expr::FSub(Box::new(a), Box::new(b)))
+                    }
+                    '*' => {
+                        let a = self.parse_expr()?;
+                        let b = self.parse_expr()?;
+                        Ok(Expr::FMul(Box::new(a), Box::new(b)))
+                    }
+                    '/' => {
+                        let a = self.parse_expr()?;
+                        let b = self.parse_expr()?;
+                        Ok(Expr::FDiv(Box::new(a), Box::new(b)))
+                    }
+                    'Q' => {
+                        let a = self.parse_expr()?;
+                        Ok(Expr::FSqrt(Box::new(a)))
+                    }
+                    '<' => {
+                        let a = self.parse_expr()?;
+                        let b = self.parse_expr()?;
+                        Ok(Expr::FLt(Box::new(a), Box::new(b)))
+                    }
+                    'I' => {
+                        let a = self.parse_expr()?;
+                        Ok(Expr::FFromI(Box::new(a)))
+                    }
+                    'U' => {
+                        let a = self.parse_expr()?;
+                        Ok(Expr::FToI(Box::new(a)))
+                    }
+                    'L' => {
+                        let idx = self.parse_expr()?;
+                        Ok(Expr::ArenaLoad32(Box::new(idx)))
+                    }
+                    'S' => {
+                        let idx = self.parse_expr()?;
+                        let val = self.parse_expr()?;
+                        Ok(Expr::ArenaStore32(Box::new(idx), Box::new(val)))
+                    }
+                    'W' => {
+                        let idx = self.parse_expr()?;
+                        Ok(Expr::WeightLoad32(Box::new(idx)))
+                    }
+                    'N' => {
+                        let idx = self.parse_expr()?;
+                        Ok(Expr::InLoad32(Box::new(idx)))
+                    }
+                    'O' => {
+                        let idx = self.parse_expr()?;
+                        let val = self.parse_expr()?;
+                        Ok(Expr::OutStore32(Box::new(idx), Box::new(val)))
+                    }
+                    'D' => {
+                        let n = self.parse_expr()?;
+                        let wi = self.parse_expr()?;
+                        let ai = self.parse_expr()?;
+                        Ok(Expr::F32DotW(Box::new(n), Box::new(wi), Box::new(ai)))
+                    }
+                    'A' => {
+                        let n = self.parse_expr()?;
+                        let a1 = self.parse_expr()?;
+                        let a2 = self.parse_expr()?;
+                        Ok(Expr::F32DotA(Box::new(n), Box::new(a1), Box::new(a2)))
+                    }
+                    other => Err(format!("unexpected FP32/DSP token 'F{other}' at byte {}", self.pos)),
+                }
+            }
             '%' => {
                 let prefix = self.parse_hex_prefix()?;
                 let lib = self
